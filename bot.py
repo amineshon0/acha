@@ -531,6 +531,7 @@ ROOM_KINDS = {
     "pm":         "✉️ پیام به یک کاربر",
 }
 ROOM_EXIT_BTN = "✖ خروج از بخش"
+ROOM_STALE_S = 900          # ⌛ اتاقی که ۱۵ دقیقه بی‌حرکت بماند، خودکار باز می‌شود
 # دکمه‌های منوی اصلی که داخل اتاق نباید کار کنند
 MENU_LABELS = frozenset([
     BTN_HELP, BTN_STATUS, BTN_ADMIN, BTN_BARGH, BTN_SUPPORT, BTN_ANTEN,
@@ -558,6 +559,18 @@ async def _room_guard_early(e):
                 kind = "login"
             else:
                 return
+        # ⌛ اتاقِ کهنه (مدت‌ها بی‌حرکت) نباید کاربر را زندانی کند
+        _st_room = st if kind != "login" else (globals().get("login_flow", {}).get(e.chat_id) or {})
+        _ts = float((_st_room or {}).get("ts") or 0)
+        if _ts and (time.time() - _ts) > ROOM_STALE_S:
+            try:
+                globals().get("flow", {}).pop(e.chat_id, None)
+                globals().get("login_flow", {}).pop(e.chat_id, None)
+            except Exception:
+                pass
+            return                                    # پیام عادی ادامه پیدا می‌کند
+        if st:
+            st["ts"] = time.time()                    # اتاقِ فعال، تازه بماند
         txt = (getattr(e, "raw_text", None) or getattr(e, "text", "") or "").strip()
         if not txt:
             return                                    # فایل/رسانه → بخش خودش
@@ -10190,6 +10203,156 @@ async def cmd_backup(e):
         await e.reply(f"❌ {str(ex)[:120]}")
 
 
+def _restore_report(info: dict, first: int, merged: int, rep: str) -> str:
+    """گزارش فارسی و صادقانه از نتیجهٔ بازیابی."""
+    if not info.get("ok"):
+        return ("❌ این متن، بکاپِ ربات نیست.\n"
+                f"دلیل: {info.get('err') or 'ناشناخته'}\n\n"
+                "بکاپ درست با «🗂 داده‌های ربات — خودکار، دست نزنید» شروع می‌شود و\n"
+                "یک بخش بلندِ `DATA|{…}` دارد. همان پیامِ کامل را **فوروارد** کن، نه قسمتی از آن.")
+    lines = ["♻️ **بازیابی از بکاپ تلگرامی**", ""]
+    sec = info.get("sections") or {}
+    if info.get("regions") not in ("missing", "empty"):
+        lines.append(f"📍 منطقه‌ها در بکاپ: {info['regions']}")
+    if sec:
+        top = sorted(sec.items(), key=lambda kv: -kv[1])[:6]
+        lines.append("📦 بخش‌های بکاپ: " + " · ".join(f"{k.replace('.json','')}={v}" for k, v in top))
+    lines.append(f"📥 فایل‌های بازیابی‌شده: {first}"
+                 + (f"  (ادغام: +{merged})" if merged else ""))
+    # کاربران — صادقانه
+    u = info.get("users")
+    if u == "missing":
+        lines += ["", "👥 **کاربران در این بکاپ نیست.** پس از بازیابی هم شناخته نمی‌شوند."]
+    elif u == "empty":
+        lines += ["", "👥 **لیست کاربران در این بکاپ خالی است.**",
+                  "   دلیل: موقع ساختن بکاپ، متن بزرگ‌تر از سقف پیام تلگرام شد و ربات",
+                  "   اولویت را به «منطقه‌ها» داد و لیست کاربران را خالی کرد.",
+                  "   → راه‌حل: «♻️ بازیابی داده‌ها → 👥 بازسازی کاربران از گروه»"]
+    elif u == "slim":
+        lines += ["", "👥 لیست کاربران در بکاپ **خلاصه** است (فقط اسم/یوزرنیم، بدون آمار).",
+                  "   → با «👥 بازسازی کاربران از گروه» کاملش کن."]
+    else:
+        lines.append("👥 لیست کاربران: کامل ✅")
+    dr = info.get("dropped") or []
+    if dr:
+        lines += ["", "⚠️ این بکاپ جا نداشته و شامل این‌ها **نیست**: "
+                  + "، ".join(x.replace(".json", "") for x in dr[:8])
+                  + (f" (+{len(dr) - 8} دیگر)" if len(dr) > 8 else ""),
+                  "   (مخزن دادهٔ گیت‌هاب این‌ها را کامل نگه می‌دارد؛ بکاپ تلگرامی فشرده است.)"]
+    lines += ["", rep]
+    return "\n".join(lines)
+
+
+async def _restore_from_text_msg(e, force_merge: bool = False):
+    """پیام بکاپ را بخوان: اول بازگردانی معمولی، اگر چیزی برنگشت → ادغام."""
+    txt = e.text or ""
+    info = tgstore.inspect_payload(txt)
+    first = 0
+    if not force_merge:
+        try:
+            first = tgstore.import_payload(txt)
+        except Exception as ex:
+            info["err"] = f"{type(ex).__name__}: {str(ex)[:120]}"
+            info["ok"] = False
+    merged = 0
+    if force_merge or first == 0:
+        try:
+            merged = tgstore.import_payload(txt, merge=True)
+        except Exception as ex:
+            info["err"] = f"ادغام ناموفق: {type(ex).__name__}: {str(ex)[:120]}"
+    rep = await apply_restore(reconnect_userbot=True)
+    try:
+        await e.reply(_restore_report(info, first, merged if (force_merge or first == 0) else 0, rep))
+    except Exception:
+        pass
+    return first or merged
+
+
+async def _users_rebuild_from_group(limit: int = 5000) -> tuple:
+    """👥 بازسازیِ لیست کاربران از اعضای گروه بکاپ (وقتی بکاپ کاربران ندارد).
+
+    خروجی: (ok، پیامِ فارسی)
+    """
+    cfg = (GROUP_CFG or {}).get("backup") or {}
+    chat = cfg.get("chat")
+    if not chat:
+        return (False, "گروه بکاپ ثبت نشده. اول در بخش «🗂 ذخیره» بنویس `/setbackup`، "
+                       "یا بکاپ را به گروهی که ربات ادمینش هست ریپلای کن.")
+    before = set(users_seen.keys())
+    touched, errs = 0, []
+    src = "اعضای گروه"
+    try:
+        parts = await client.get_participants(int(chat), limit=int(limit))
+    except Exception as ex:
+        parts = []
+        errs.append(str(ex)[:120])
+    if not parts:
+        # تلاش دوم: گروه‌های سوپرگروپ/کانال با ادمین‌بودن ربات
+        try:
+            async for u in client.iter_participants(int(chat), limit=int(limit)):
+                parts.append(u)
+        except Exception as ex:
+            errs.append(str(ex)[:120])
+    for u in parts or []:
+        try:
+            if getattr(u, "bot", False) or getattr(u, "deleted", False):
+                continue
+            key = str(u.id)
+            ent = users_seen.setdefault(key, {})
+            full = " ".join(x for x in (getattr(u, "first_name", "") or "",
+                                        getattr(u, "last_name", "") or "") if x).strip()
+            if full and ent.get("name") != full:
+                ent["name"] = full
+                touched += 1
+            un = getattr(u, "username", None)
+            if un and ent.get("uname") != un:
+                ent["uname"] = un
+                touched += 1
+            ent.setdefault("seen", 0)
+        except Exception:
+            continue
+    if touched:
+        save_users()
+    after = set(users_seen.keys())
+    added = len(after - before)
+    if not parts:
+        return (False, "نتوانستم اعضای گروه را بخوانم.\n"
+                       f"دلیل: {errs[-1] if errs else 'نامعلوم'}\n\n"
+                       "• مطمئن شو ربات **ادمین** گروه است (برای خواندن اعضا لازم است).\n"
+                       "• اگر گروه سوپرگروپ است، دسترسی «Add users/Ban users» را بده.")
+    _tail = ("⚠️ آمار قبلی (کاربران/خریدها) برنمی‌گردد؛ فقط شناسه و اسم و یوزرنیم."
+             if added else "ℹ️ کاربر تازه‌ای نبود؛ همه از قبل ثبت بودند.")
+    return (True,
+            f"👥 بازسازی کاربران از {src}:\n"
+            f"• تازه اضافه‌شده: {added}\n"
+            f"• به‌روزرسانی‌شده: {max(0, touched - added)}\n"
+            f"• کل کاربران حالا: {len(users_seen)}\n\n" + _tail)
+
+
+@client.on(events.NewMessage(pattern=r"^/fixusers$"))
+async def cmd_fixusers(e):
+    if e.sender_id not in ADMIN_IDS:
+        return
+    ok_, msg = await _users_rebuild_from_group()
+    await e.reply(msg)
+
+
+@client.on(events.NewMessage(pattern=r"^/restore(m|merge|force)?$"))
+async def cmd_restore_merge(e):
+    if e.sender_id not in ADMIN_IDS:
+        return
+    rep_msg = await e.get_reply_message()
+    if not rep_msg or "DATA|" not in (rep_msg.text or ""):
+        await e.reply("روی پیامِ «🗂 داده‌های ربات» **ریپلای** کن و بعد بفرست:\n"
+                      "• `/restore` — بازگردانی معمولی\n"
+                      "• `/restoremerge` — **ادغام** با داده‌های فعلی (چیزی پاک نمی‌شود)")
+        return
+    if (e.pattern_match.group(1) or "") or "merge" in (e.text or "") or "force" in (e.text or ""):
+        await _restore_from_text_msg(rep_msg, force_merge=True)
+        return
+    await _restore_from_text_msg(rep_msg)
+
+
 @client.on(events.NewMessage(pattern=r"^/restore$"))
 async def cmd_restore(e):
     if e.sender_id not in ADMIN_IDS:
@@ -10416,6 +10579,52 @@ async def sec_cb(e):
         pass
 
 
+def _recov_card() -> str:
+    """♻️ وضعیت داده‌ها + راهِ بازیابی — صادقانه."""
+    try:
+        reg = len(bargha.regions or {})
+    except Exception:
+        reg = 0
+    usr = len(users_seen or {})
+    gcfg = sum(1 for v in (GROUP_CFG or {}).values() if v)
+    st = tgstore.stats() if hasattr(tgstore, "stats") else {}
+    bk = (GROUP_CFG or {}).get("backup") or {}
+    try:
+        _fl = _flags_load() or {}
+        _off = [k for k, v in _fl.items() if v is False]
+    except Exception:
+        _off = []
+    try:
+        _rt = _runtime_flag_load() or {}
+        _rt_on = sum(1 for v in _rt.values() if v)
+    except Exception:
+        _rt_on, _rt = 0, {}
+    lines = ["♻️ **بازیابی داده‌ها**", "",
+             f"📍 منطقه‌ها: {reg}",
+             f"👥 کاربران: {usr}",
+             f"⚙️ قابلیت‌های خاموش: {len(_off)}" + (f" ({', '.join(_off[:4])})" if _off else ""),
+             f"🔌 پرچم‌های زمان‌اجرا: {_rt_on} روشن",
+             f"🏛 بخش‌های گروه: {gcfg}/۴",
+             f"🗂 گروه بکاپ: {'ثبت شده ✅' if bk.get('chat') else 'ثبت نشده ⛔'}",
+             f"💾 آخرین منبع بازیابی: {st.get('restored_from', '—')}"]
+    if reg == 0 and usr == 0:
+        lines += ["", "⚠️ هنوز هیچ داده‌ای بازیابی نشده."]
+    lines += ["", "**چطور بازیابی کنم؟**",
+              "۱) پیامِ «🗂 داده‌های ربات — خودکار، دست نزنید» را (همان که در گروه/چت",
+              "   برای بکاپ مانده) **فوروارد** کن یا رویش **ریپلای** کن و `/restoremerge` بفرست.",
+              "۲) اگر لیست کاربران در بکاپ خالی بود، دکمهٔ «👥 بازسازی کاربران از گروه» را بزن",
+              "   (ربات باید ادمین گروه باشد).",
+              "",
+              "ℹ️ `/restoremerge` = ادغام؛ هیچ دادهٔ فعلی پاک نمی‌شود."]
+    return "\n".join(lines)
+
+
+def _recov_kb():
+    return [[Button.inline("👥 بازسازی کاربران از گروه", b"a:fixusers")],
+            [Button.inline("🔁 راهنمای بازیابی ادغامی", b"a:recovhelp")],
+            [Button.inline("🔙 برگشت به مدیریت", b"a:home")]]
+
+
 def _admin_kb():
     return [
         [Button.inline("✉️ پیام به یک کاربر", b"pm:open")],
@@ -10437,6 +10646,7 @@ def _admin_kb():
         [Button.inline("🧪 تست هوش مصنوعی", b"a:aitest")],
         [Button.inline("🧹 پاکسازی", b"a:clean"),
          Button.inline("🔄 ری‌استارت", b"a:restart")],
+        [Button.inline("♻️ بازیابی داده‌ها (بکاپ تلگرام)", b"a:recov")],
         [Button.inline("🚀 آپدیت از تلگرام (کد جدید بده)", b"up:home")],
     ]
 
@@ -10476,6 +10686,30 @@ async def on_admin_cb(e):
         GOLD_VIEW[chat] = ("list", 0)
         t, k = _gold_page_card(0)
         await say(t, k)
+        return
+    if data == "recov":
+        await say(_recov_card(), _recov_kb())
+        return
+    if data == "recovhelp":
+        await say("🔁 **بازیابی ادغامی**\n\n"
+                  "پیام بکاپ را پیدا کن → رویش **ریپلای** کن → بنویس:\n"
+                  "`/restoremerge`\n\n"
+                  "• داده‌های فعلی **پاک نمی‌شوند**؛ فقط چیزی که نیست اضافه می‌شود.\n"
+                  "• اگر پیام را مستقیم بفرستی/فوروارد کنی، ربات خودش اول بازگردانیِ معمولی "
+                  "و بعد ادغام را امتحان می‌کند و گزارش می‌دهد.\n"
+                  "• لیست کاربران اگر در بکاپ خالی باشد، با دکمهٔ «👥 بازسازی کاربران از گروه» "
+                  "از اعضای گروه پر می‌شود.",
+                  [[Button.inline("👥 بازسازی کاربران از گروه", b"a:fixusers")],
+                   [Button.inline("🔙 برگشت", b"a:recov")]])
+        return
+    if data == "fixusers":
+        await say("⏳ دارم اعضای گروه را می‌خوانم…", None)
+        try:
+            _ok, _msg = await _users_rebuild_from_group()
+        except Exception as ex:
+            _ok, _msg = False, f"❌ خطا: {type(ex).__name__}: {str(ex)[:120]}"
+        await say(_msg, [[Button.inline("♻️ بازیابی داده‌ها", b"a:recov")],
+                         [Button.inline("🔙 برگشت به مدیریت", b"a:home")]])
         return
     if data == "sec":
         await say(_security_card(),
@@ -11178,15 +11412,21 @@ async def on_text(e):
     if _steps_t:
         await _run_chain(e, _body_t, _steps_t)
         return
-    # مدیر پیام پشتیبان را فرستاد/فوروارد کرد → بازیابی خودکار
-    if e.sender_id in ADMIN_IDS and "DATA|" in (e.text or "") and "🗂" in (e.text or ""):
-        tgstore.import_payload(e.text)
-        rep = await apply_restore(reconnect_userbot=True)
-        await e.reply(rep)
+    # مدیر پیام پشتیبان را فرستاد/فوروارد کرد → بازیابی خودکار (با ادغامِ هوشمند)
+    if (e.sender_id in ADMIN_IDS and "DATA|" in (e.text or "")
+            and ("🗂" in (e.text or "") or (e.text or "").lstrip().startswith("DATA|")
+                 or "بکاپ" in (e.text or "")[:80])):
+        await _restore_from_text_msg(e)
         return
     if e.chat_id in login_flow and e.sender_id in ADMIN_IDS:
-        await handle_login_text(e)
-        return
+        _ls = login_flow.get(e.chat_id) or {}
+        if time.time() - float(_ls.get("ts") or 0) > ROOM_STALE_S:
+            _close_login_room(e.chat_id)
+            await e.reply("⌛ اتاق «🔐 اتصال اکانت‌خوان» چون مدتی بی‌حرکت ماند، خودکار بسته شد. "
+                          "پیامت را در بخش عادی ادامه دادم.")
+        else:
+            await handle_login_text(e)
+            return
     # 🔒 اتاق کم‌حجم‌سازی: هر متنی اینجا فقط پیام راهنما می‌گیرد
     if (flow.get(e.chat_id) or {}).get("kind") == "compress":
         if _tt not in (BTN_HOME, "/home", "/exit"):
@@ -14629,6 +14869,10 @@ async def _open_compress(chat):
 async def _go_home(chat):
     flow.pop(chat, None)
     try:
+        _close_login_room(chat)          # 🚪 اتاق لاگین هم با «منوی اصلی» بسته شود
+    except Exception:
+        pass
+    try:
         globals().get("BC_ROOMS", {}).pop(chat, None)
     except Exception:
         pass
@@ -15914,11 +16158,41 @@ async def cmd_logout(e):
     await e.reply("🔌 اکانتت قطع و نشستش پاک شد (فقط اکانت خودت).")
 
 
+def _close_login_room(chat) -> bool:
+    """🔐 بستنِ اتاق لاگین — باگ قبلی: «🏠 منوی اصلی» این اتاق را نمی‌بست و
+    کاربر تا ابد داخلش زندانی می‌شد (هر دکمه‌ای می‌زد «داخل اتاق هستی» می‌گرفت)."""
+    st = login_flow.pop(chat, None) or {}
+    uc = st.get("client")
+    if uc is not None:
+        async def _kill():
+            try:
+                await uc.disconnect()
+            except Exception:
+                pass
+        try:
+            loop = getattr(client, "loop", None)
+            if loop is None:
+                loop = asyncio.get_event_loop()
+            loop.create_task(_kill())
+        except Exception:
+            try:
+                asyncio.ensure_future(_kill())
+            except Exception:
+                pass
+    return bool(st)
+
+
 async def handle_login_text(e):
     st = login_flow.get(e.chat_id)
     if not st:
         return
     t = (e.text or "").strip()
+    # 🚪 خروج از اتاق با دکمه‌های استاندارد — همیشه آزاد
+    if _plain_label(t) in (BTN_HOME, ROOM_EXIT_BTN) or t in ("/home", "/logout", "/exit"):
+        _close_login_room(e.chat_id)
+        await e.reply("🚪 از اتاق «🔐 اتصال اکانت‌خوان» خارج شدی. "
+                      "هر وقت خواستی دوباره /login بزن.", buttons=kb_for(e.chat_id))
+        return
     # 🛡 پیام‌های حساس (شماره/کد/پسورد) برای پاک‌سازی خودکار ثبت می‌شوند
     try:
         st.setdefault("ids", []).append(e.message.id)
@@ -16358,12 +16632,57 @@ async def _restore_sd_sessions():
 
 
 
+_RELOAD_FAILS = []          # خطاهای بازخوانی پس از بازیابی (برای گزارش مدیر)
+
+
+def _reload_everything_else() -> list:
+    """♻️ همهٔ لودرهای حالت را دوباره می‌خواند.
+
+    باگ قبلی: بعد از بازیابی فقط ۳ loader صدا زده می‌شد، پس قابلیت‌هایی مثل
+    قفل‌های گروه، حریم خصوصی، نگهبان، پک استیکر، آرکایو، ابزارها و پرچم‌های
+    زمان‌اجرا تا **ری‌استارت بعدی** مقدار قدیمی/پیش‌فرض را نگه می‌داشتند
+    (مثلاً قابلیتی که خاموش کرده بودی، دوباره روشن به‌نظر می‌رسید).
+
+    خروجی: فهرست خطاها (خالی = همه سالم).
+    """
+    steps = (
+        ("پرچم‌های زمان‌اجرا", _runtime_flags_reload),
+        ("اتوماسیون/قفل گروه", _gm_load),
+        ("پروفایل پویا", _dyn_load),
+        ("آرشیو", _arch_load),
+        ("ابزارها", _tools_load),
+        ("ابزارهای تازه", _kit_load),
+        ("نگهبان", _guard_load),
+        ("پک استیکر", _stick_load),
+        ("گیمیک", _sb_load),
+        ("سندنامه", _sang_load),
+        ("حریم خصوصی", _priv_load),
+        ("منابع/کانال‌ها", load_sources),
+        ("اشتراک‌ها", load_subs),
+        ("حالت مدیا", load_sd_settings),
+        ("اتاق‌های پیام", _bc_rooms_load),
+        ("تنظیمات سلف‌بات", _ub2_load),
+    )
+    fails = []
+    for label, fn in steps:
+        try:
+            fn()
+        except Exception as ex:
+            fails.append(f"{label}: {type(ex).__name__}: {str(ex)[:60]}")
+    return fails
+
+
 def reload_all_memory():
     """بعد از هر بازیابی: حافظه‌ی داخل برنامه هم تازه شود (نه فقط فایل‌ها)"""
     global users_seen, history, admins_known, pending
     load_all()
     load_group_cfg()
-    bargha.load_state()
+    try:
+        bargha.load_state()
+    except Exception:
+        pass
+    _RELOAD_FAILS.clear()
+    _RELOAD_FAILS.extend(_reload_everything_else())
     return True
 
 
@@ -16383,7 +16702,9 @@ async def apply_restore(reconnect_userbot=True):
     try:
         st_ = tgstore.stats()
         ub = "وصل ✅" if (user_client and user_client.is_connected()) else "قطع (/login)"
-        return (f"♻️ بازگردانی کامل شد:\n"
+        _rf = ("\n⚠️ بازخوانی این بخش‌ها ناموفق بود: " + "؛ ".join(_RELOAD_FAILS[:3])
+               if _RELOAD_FAILS else "\n🔁 همهٔ بخش‌ها در حافظه بازخوانی شدند ✅")
+        return (_rf + "\n" + f"♻️ بازگردانی کامل شد:\n"
                 f"📍 منطقه‌ها: {st_['regions']}\n"
                 f"👥 کاربران: {st_['users']}\n"
                 f"🏛 بخش‌های گروه: {sum(1 for s in GROUP_CFG.values() if s)}/۴\n"

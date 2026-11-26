@@ -38,8 +38,34 @@ SECTION_INFO = {
     "yt_cookie.json": "🔑 کوکی یوتیوب (ضد بلاک)",
     "support_inbox.json": "💬 پیام‌های پشتیبانی",
     "subs.json": "🔑 اشتراک‌ها و کلیدها و قفل‌ها",
+    "feat_flags.json": "⚙️ قابلیت‌های روشن/خاموش",
+    "runtime_flags.json": "🔌 پرچم‌های زمان‌اجرا (برق/سلف‌بات)",
+    "gold_data.json": "👑 کاربران طلایی و زیرمجموعه‌ها",
+    "notes.json": "📝 یادداشت‌ها",
+    "warns.json": "⚠️ اخطارهای گروه",
+    "filters.json": "🚫 فیلترهای پیوی",
+    "welcome.json": "👋 خوش‌آمدگویی",
+    "aigroup.json": "🤖 گروه هوش مصنوعی",
+    "autoreply.json": "🗣 منشی‌های خودکار",
+    "comp_admins.json": "🛡 مدیران شناخته‌شده",
+    "afk.json": "🌙 حالت خارج از دسترس",
 }
-FILES = ["bargha_regions.json", "comp_users.json", "user_session.json",
+# 🔴 این‌ها حتی اگر پیام بزرگ شود باید در بکاپ باشند (کوچک و حیاتی‌اند)
+CRITICAL = ["feat_flags.json", "runtime_flags.json", "group_cfg.json", "groupmod.json",
+            "autokit.json", "subs.json", "guard.json", "privacy.json", "kitcfg.json",
+            "gold_data.json", "notes.json", "filters.json", "welcome.json",
+            "aigroup.json", "autoreply.json", "comp_admins.json", "afk.json",
+            "bargha_state.json", "extra_sources.json", "sd_settings.json"]
+
+BUDGET = 3800                     # سقف متنِ JSON در یک پیام تلگرام
+
+FILES = ["feat_flags.json", "runtime_flags.json", "gold_data.json", "notes.json",
+         "warns.json", "filters.json", "welcome.json", "aigroup.json",
+         "autoreply.json", "comp_admins.json", "afk.json", "comp_wip.json",
+         "comp_history.json", "magent_ctx.json", "dl_sessions.json",
+         "bc_rooms.json", "bc_sent.json", "resume_jobs.json",
+         "archivekit.json", "comp_pending.json",
+         "bargha_regions.json", "comp_users.json", "user_session.json",
          "tgstore_msgid.json", "tgstore_group_msgid.json", "group_cfg.json", "sd_sessions.json", "sd_settings.json", "extra_sources.json", "subs.json", "yt_cookie.json", "support_inbox.json",
          "log_seen.json", "log_map.json", "ai_mem.json", "game.json",
          "profile_state.json", "groupmod.json", "autokit.json",
@@ -83,11 +109,101 @@ def export_payload() -> str:
             "\nDATA|" + _snapshot())
 
 
-def import_payload(text: str) -> int:
-    """بازگردانی از پیام پشتیبان (ریپلای /restore)"""
-    if "DATA|" not in text:
+def _merge_val(cur, bak):
+    """ادغامِ نسخهٔ بکاپ در نسخهٔ محلی — محلی برنده است، ولی چیزِ گم‌شده اضافه می‌شود.
+
+    خروجی: (مقدارِ ادغام‌شده، تعدادِ کلید/آیتمِ اضافه‌شده)
+    """
+    if bak is None:
+        return cur, 0
+    if cur is None:
+        n = len(bak) if isinstance(bak, (dict, list)) else 1
+        return bak, n
+    if isinstance(cur, dict) and isinstance(bak, dict):
+        out = dict(cur)
+        added = 0
+        for k, v in bak.items():
+            if k not in out or out[k] in (None, "", {}, []):
+                out[k] = v
+                added += 1
+            elif isinstance(out[k], dict) and isinstance(v, dict):
+                merged, sub = _merge_val(out[k], v)
+                out[k] = merged
+                added += sub
+        return out, added
+    if isinstance(cur, list) and isinstance(bak, list):
+        seen = set()
+        for it in cur:
+            try:
+                seen.add(json.dumps(it, ensure_ascii=False, sort_keys=True))
+            except Exception:
+                seen.add(repr(it))
+        out = list(cur)
+        added = 0
+        for it in bak:
+            try:
+                sig = json.dumps(it, ensure_ascii=False, sort_keys=True)
+            except Exception:
+                sig = repr(it)
+            if sig not in seen:
+                seen.add(sig)
+                out.append(it)
+                added += 1
+        return out, added
+    if cur in (None, "", {}, []):
+        return bak, 1
+    return cur, 0
+
+
+def inspect_payload(text: str) -> dict:
+    """بکاپ چه چیزهایی دارد؟ (برای گزارشِ صادقانه به مدیر)"""
+    info = {"ok": False, "sections": {}, "users": "missing", "regions": "missing",
+            "bytes": len(text or ""), "err": ""}
+    if "DATA|" not in (text or ""):
+        info["err"] = "متن بکاپ نیست (باید بخشِ «DATA|» داشته باشد)"
+        return info
+    try:
+        data = json.loads(text.split("DATA|", 1)[1])
+    except Exception as ex:
+        info["err"] = f"JSON خراب/ناقص: {str(ex)[:120]}"
+        return info
+    if not isinstance(data, dict):
+        info["err"] = "ساختار بکاپ قابل‌خواندن نیست"
+        return info
+    info["ok"] = True
+    for k, v in data.items():
+        if v is None:
+            continue
+        if isinstance(v, (dict, list)):
+            info["sections"][k] = len(v)
+        else:
+            info["sections"][k] = 1
+    usr = data.get("comp_users.json")
+    if usr is None:
+        info["users"] = "missing"
+    elif not usr:
+        info["users"] = "empty"
+    else:
+        # «کامل» = رکوردی که میدانِ seen دارد (ربات همیشه آن را می‌نویسد).
+        # نسخهٔ خلاصه‌شده در بکاپ فقط {name, uname, jobs} دارد → slim.
+        full = sum(1 for v in usr.values() if isinstance(v, dict) and "seen" in v)
+        info["users"] = "full" if full >= max(1, len(usr) // 2) else "slim"
+    reg = data.get("bargha_regions.json")
+    info["regions"] = "missing" if reg is None else ("empty" if not reg else str(len(reg)))
+    dr = data.get("_dropped")
+    info["dropped"] = [str(x) for x in dr] if isinstance(dr, list) else []
+    return info
+
+
+def import_payload(text: str, merge: bool = False) -> int:
+    """بازگردانی از پیام پشتیبان (ریپلای /restore).
+
+    merge=False → فقط فایل‌های خالی/گم‌شده پر می‌شوند (رفتار قدیمی).
+    merge=True  → ادغام با داده‌های موجود (چیزی پاک نمی‌شود، گم‌شده‌ها اضافه می‌شوند).
+    """
+    if "DATA|" not in (text or ""):
         return 0
-    return _restore(text.split("DATA|", 1)[1])
+    return _restore(text.split("DATA|", 1)[1], merge=merge)
 
 
 def stats() -> dict:
@@ -132,38 +248,84 @@ def _only_sealed(name: str, payload):
     return payload
 
 
+def _size(v) -> int:
+    try:
+        return len(json.dumps(v, ensure_ascii=False))
+    except Exception:
+        return 10 ** 9
+
+
 def _snapshot() -> str:
-    data = {}
-    for f in FILES:
+    """بکاپِ فشردهٔ همهٔ حالت‌ها — با بودجهٔ پیام و اولویت‌بندی.
+
+    • فایل‌های CRITICAL (کلیدهای روشن/خاموش قابلیت‌ها، تنظیمات گروه، قفل‌ها،
+      اشتراک‌ها…) همیشه می‌روند.
+    • بقیه تا وقتی جا هست اضافه می‌شوند؛ آن‌که جا نشد در `_dropped` ثبت می‌شود
+      (قبلاً بی‌صدا حذف می‌شد و مدیر خبر نداشت).
+    """
+    data, dropped = {}, []
+    order = ([f for f in CRITICAL if f in FILES]
+             + [f for f in FILES if f not in CRITICAL])
+    for f in order:
         p = Path(f"/tmp/{f}")
         try:
-            data[f] = json.loads(p.read_text()) if p.exists() else None
+            v = json.loads(p.read_text()) if p.exists() else None
         except Exception:
-            data[f] = None
+            v = None
         if f in SECRET_FILES:
-            data[f] = _only_sealed(f, data[f])
-    # محافظ طول پیام تلگرام (۴۰۹۶): اول کاربرها سبک می‌شوند
-    s = json.dumps(data, ensure_ascii=False)
-    if len(s) > 3800 and data.get("comp_users.json"):
-        slim = {k: {"name": v.get("name"), "uname": v.get("uname"), "jobs": v.get("jobs", 0)}
-                for k, v in list(data["comp_users.json"].items())[:250]}
-        data["comp_users.json"] = slim
-        s = json.dumps(data, ensure_ascii=False)
-    if len(s) > 3800 and data.get("comp_users.json"):
+            v = _only_sealed(f, v)
+        if v is None:
+            continue
+        if f not in CRITICAL and len(data) and (
+                len(json.dumps(data, ensure_ascii=False)) + _size({f: v}) > BUDGET - 80):
+            dropped.append(f)
+            continue
+        data[f] = v
+    # اگر حتی با اولویت‌بندی هم بزرگ بود: کاربرها اول سبک، بعد خالی
+    if len(json.dumps(data, ensure_ascii=False)) > BUDGET and data.get("comp_users.json"):
+        data["comp_users.json"] = {
+            k: {"name": v.get("name"), "uname": v.get("uname"), "jobs": v.get("jobs", 0)}
+            for k, v in list(data["comp_users.json"].items())[:250]}
+    if len(json.dumps(data, ensure_ascii=False)) > BUDGET and data.get("comp_users.json"):
         data["comp_users.json"] = {}
-        s = json.dumps(data, ensure_ascii=False)   # منطقه‌ها اولویت‌اند
-    return s
+        dropped.append("comp_users.json")
+    if dropped:
+        data["_dropped"] = sorted(set(dropped))
+    return json.dumps(data, ensure_ascii=False)
 
 
-def _restore(payload: str, source="چت مدیر"):
-    """بازیابی فایل‌های محلی از پیام تلگرام (فقط اگر محلی خالی/گم باشد)"""
+def _restore(payload: str, source="چت مدیر", merge: bool = False):
+    """بازیابی فایل‌های محلی از پیام تلگرام.
+
+    merge=False → فقط اگر محلی خالی/گم باشد (رفتار قدیمی).
+    merge=True  → ادغام: داده‌های محلی می‌مانند و هر چه در بکاپ هست، اضافه می‌شود.
+    """
     data = json.loads(payload)
     restored = 0
     _state["restored_from"] = source
     for f, v in data.items():
-        if v is None:
-            continue
+        if v is None or not str(f).endswith(".json"):
+            continue                      # `_dropped` و کلیدهای راهنما فایل نیستند
         p = Path(f"/tmp/{f}")
+        if merge:
+            cur = None
+            try:
+                cur = json.loads(p.read_text() or "null") if p.exists() else None
+            except Exception:
+                cur = None
+            try:
+                merged, _added = _merge_val(cur, v)
+            except Exception:
+                continue
+            if merged is None:
+                continue
+            try:
+                p.write_text(json.dumps(merged, ensure_ascii=False))
+                restored += 1
+                mark_dirty()
+            except Exception:
+                pass
+            continue
         need = True
         try:
             if p.exists() and json.loads(p.read_text() or "null"):
