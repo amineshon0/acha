@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.52.0"
+BOT_VERSION = "v25.53.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -10441,6 +10441,14 @@ async def cmd_sc_test(e):
             lines.append("❌ شبکه/سرویس — " + soundcloud.classify_error(ex))
             lines.append("   اگر اینجا ❌ شد، مشکل از سرور است نه از آهنگِ تو "
                          "(ساندکلاد به IPِ سرور گیر می‌دهد) — چند ساعت بعد امتحان کن.")
+    try:
+        _le = dict(getattr(soundcloud, "LAST_ERROR", {}) or {})
+    except Exception:
+        _le = {}
+    if _le.get("text"):
+        lines.append("")
+        lines.append("🐞 آخرین خطای فنی (فقط مدیر):")
+        lines.append(f"`{_le.get('type')}: {str(_le.get('text'))[:220]}`")
     lines.append("")
     lines.append("📌 اگر همه ✅ بود ولی آهنگِ خودت دانلود نشد، همان لینک را دوباره بفرست؛ "
                  "اگر باز نشد، پیامِ ربات را برایم بفرست (چه نوشت؟).")

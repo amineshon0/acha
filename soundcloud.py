@@ -85,6 +85,38 @@ def _cookiefile():
 
 
 # ────────────────────────────────────────────────────── گزینه‌ها
+LAST_ERROR = {}          # آخرین خطای فنی (فقط برای /sctest)
+
+
+def _remember(ex):
+    """نوع و متنِ کوتاهِ آخرین خطا را نگه می‌دارد (کاربرِ عادی نمی‌بیند)."""
+    try:
+        LAST_ERROR.update({"type": type(ex).__name__, "text": str(ex)[:400],
+                           "ts": time.time()})
+    except Exception:
+        pass
+
+
+def _opts_min(download=False, outtmpl=None, playlist=False, playlist_max=PLAYLIST_MAX):
+    """تنظیماتِ حداقلی (بدونِ hook/postprocessor) — برای تلاشِ دوم وقتی نسخهٔ
+    yt-dlp روی سرور با گزینه‌های کاملِ ما سازگار نیست."""
+    opts = {
+        "quiet": True, "no_warnings": True, "noprogress": True,
+        "nocheckcertificate": True, "socket_timeout": 25, "retries": 2,
+        "noplaylist": not playlist, "ignoreerrors": False,
+        "http_headers": {"User-Agent": UA},
+    }
+    ck = _cookiefile()
+    if ck:
+        opts["cookiefile"] = ck
+    if playlist:
+        opts["playlistend"] = int(playlist_max)
+    if download:
+        opts["outtmpl"] = outtmpl or str(TMP_DIR / "sc_%(id)s.%(ext)s")
+        opts["format"] = "bestaudio/best"
+    return opts
+
+
 def _opts(download=False, outtmpl=None, progress=None, playlist=False,
           playlist_max=PLAYLIST_MAX, mode="mp3"):
     opts = {
@@ -95,7 +127,7 @@ def _opts(download=False, outtmpl=None, progress=None, playlist=False,
         "socket_timeout": 25,
         "retries": 2,
         "noplaylist": not playlist,
-        "ignoreerrors": True,
+        "ignoreerrors": False,          # خطای واقعی باید بالا بیاید، نه None
         "http_headers": {"User-Agent": UA},
     }
     ck = _cookiefile()
@@ -185,13 +217,24 @@ def _norm(url_or_info) -> dict:
 def fetch_info(url: str) -> dict:
     """فقط اطلاعات (بدون دانلود) — برای کارتِ پیش‌نمایش."""
     import yt_dlp
-    with yt_dlp.YoutubeDL(_opts(playlist=is_set_url(url))) as y:
-        info = y.extract_info(url, download=False)
+    pl = is_set_url(url)
+    try:
+        with yt_dlp.YoutubeDL(_opts(playlist=pl)) as y:
+            info = y.extract_info(url, download=False)
+    except AttributeError as ex:            # نسخهٔ yt-dlp با گزینه‌های ما سازگار نیست
+        _remember(ex)
+        with yt_dlp.YoutubeDL(_opts_min(playlist=pl)) as y:
+            info = y.extract_info(url, download=False)
+    except Exception as ex:
+        _remember(ex)
+        raise
     return _norm(info)
 
 
 # ────────────────────────────────────────────────────── دانلود
 def _collect_path(info) -> list:
+    if not isinstance(info, dict):
+        return []
     out = []
     def _one(d):
         if not isinstance(d, dict):
@@ -239,8 +282,19 @@ def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLA
     opts = _opts(download=True, outtmpl=prefix, progress=prog, playlist=pl,
                  playlist_max=playlist_max, mode=mode)
     prog["stage"] = "گرفتن اطلاعات"
-    with yt_dlp.YoutubeDL(opts) as y:
-        info = y.extract_info(url, download=True)
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(url, download=True)
+    except AttributeError as ex:
+        _remember(ex)
+        prog["stage"] = "تلاشِ دوم (تنظیماتِ ساده)"
+        with yt_dlp.YoutubeDL(_opts_min(download=True, outtmpl=prefix,
+                                        playlist=pl, playlist_max=playlist_max)) as y:
+            info = y.extract_info(url, download=True)
+        fell_back = True                     # فایلِ اصلی، بدونِ تبدیل
+    except Exception as ex:
+        _remember(ex)
+        raise
     paths = _collect_path(info)
     if not paths:
         raise RuntimeError(_err_from_info(info))
@@ -324,8 +378,12 @@ def classify_error(ex) -> str:
                 "اکانت اجازه بدهد دانلود می‌شود.")
     if "404" in s or "not found" in s or "unavailable" in s:
         return "❓ آهنگ پیدا نشد (حذف شده یا لینک اشتباه است)."
-    if "private" in s or "403" in s:
+    if "private" in s:
         return "🔒 این آهنگ خصوصی/محدود است — لینک عمومی بفرست."
+    if "403" in s or "unauthorized" in s or "forbidden" in s:
+        return ("🔒 ساندکلاد به سرورِ ما اجازهٔ دانلود نداد (۴۰۳).\n"
+                "دو راه: ۱) چند دقیقه بعد دوباره امتحان کن. ۲) `SC_TOKEN` را از "
+                "«🔑 کلیدها → 🎧 سانکلود» ست کن (کوکیِ `oauth_token` اکانتِ خودت).")
     if "geo" in s or "country" in s:
         return "🌍 برای کشورِ سرور ما محدود شده است (geo-block)."
     if "timed out" in s or "timeout" in s or "connection" in s or "network" in s:
@@ -338,7 +396,8 @@ def classify_error(ex) -> str:
                 "لینک به یک پروفایل/مجموعهٔ خالی اشاره می‌کند.")
     if "yt-dlp" in str(ex):
         return "⚙️ موتور دانلود (yt-dlp) نصب نیست؛ به مدیر بگو requirements را نصب کند."
-    if "has no attribute" in s or "no attribute" in s or "modulenotfound" in s:
+    if (("yt_dlp" in s or "yt-dlp" in s)
+            and ("has no attribute" in s or "modulenotfound" in s or "not installed" in s)):
         return ("⚙️ موتور دانلود (yt-dlp) روی سرور کامل نصب نشده؛ به مدیر بگو "
                 "`pip install -U yt-dlp` را بزند (یا کیتِ تازه را آپلود کند).\n"
                 "🔍 تشخیصِ دقیق: `/sctest`")
