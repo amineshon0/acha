@@ -37,6 +37,13 @@ import catalog            # 📚 کاتالوگ قابلیت‌ها (داخل ر
 import persist
 import sessionlock as sesslock   # 🔐 رمزنگاری نشست‌ها با SESSION_KEY
 import tgstore
+try:                                   # 🎧 سانکلود (دانلود آهنگ/ست با yt-dlp)
+    import soundcloud
+    SC_OK = True
+except Exception as _sc_imp_err:       # noqa: N816
+    soundcloud = None
+    SC_OK = False
+    print("⚠️ soundcloud.py:", _sc_imp_err, flush=True)
 # قلاب: آنتن وقتی مخزن خالی است، این را صدا می‌زند (bot تنظیم می‌کند)
 async def _anten_refresh_hook():
     try:
@@ -80,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.49.0"
+BOT_VERSION = "v25.50.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -486,6 +493,7 @@ BTN_STT = "🎙 ویس به متن"
 BTN_LINK = "🔗 فایل به لینک"
 BTN_YT = "🎬 یوتیوب"
 BTN_INSTA = "📸 اینستاگرام"
+BTN_SC = "🎧 سانکلود"            # دانلود آهنگ/ست از SoundCloud
 BTN_FINDER = "🔎 مزاحم‌یاب"
 BTN_SUB = "💎 اشتراک"
 BTN_DL = "📥 کانال محدود"
@@ -499,7 +507,7 @@ BTN_FEAT = {
     BTN_COMP: "compress", BTN_TAG: "tag", BTN_DL: "dl", BTN_AI: "ai",
     BTN_STT: "stt", BTN_LINK: "link", BTN_YT: "yt", BTN_INSTA: "insta",
     BTN_BARGH: "bargh", BTN_FINDER: "finder", BTN_ANTEN: "anten",
-    BTN_SELFDES: "sd", BTN_PDFCUT: "pdfcut",
+    BTN_SELFDES: "sd", BTN_PDFCUT: "pdfcut", BTN_SC: "sc",
 }
 FEAT_OFF_SUFFIX = " (غیرفعال)"
 STRIKE_CH = "\u0336"
@@ -527,6 +535,7 @@ ROOM_KINDS = {
     "stt":        "🎙 ویس به متن",
     "link":       "🔗 فایل به لینک",
     "insta":      "📸 اینستاگرام",
+    "sc":         "🎧 سانکلود",
     "goldsearch": "🔍 جستجوی کاربر",
     "pm":         "✉️ پیام به یک کاربر",
 }
@@ -536,7 +545,7 @@ ROOM_STALE_S = 900          # ⌛ اتاقی که ۱۵ دقیقه بی‌حرک�
 MENU_LABELS = frozenset([
     BTN_HELP, BTN_STATUS, BTN_ADMIN, BTN_BARGH, BTN_SUPPORT, BTN_ANTEN,
     BTN_SELFDES, BTN_AI, BTN_STT, BTN_LINK, BTN_YT, BTN_INSTA, BTN_FINDER,
-    BTN_SUB, BTN_DL, BTN_TAG, BTN_COMP, BTN_PROFILE,
+    BTN_SUB, BTN_DL, BTN_TAG, BTN_COMP, BTN_PROFILE, BTN_SC,
 ])
 
 
@@ -1726,6 +1735,7 @@ KB_LAYOUT = [
     [BTN_COMP, BTN_TAG],        # فایل: کم‌حجم + تگ
     [BTN_DL, BTN_LINK],         # فایل: کانال محدود + لینک
     [BTN_YT, BTN_INSTA],        # دانلود از اینترنت
+    [BTN_SC],                   # 🎧 آهنگ از سانکلود
     [BTN_AI, BTN_STT],          # هوش مصنوعی + ویس به متن
     [BTN_BARGH, BTN_ANTEN],     # خبر/شبکه: برق + آنتن
     [BTN_SELFDES, BTN_FINDER],  # امنیت: خودمحو + مزاحم‌یاب
@@ -10329,6 +10339,28 @@ async def _users_rebuild_from_group(limit: int = 5000) -> tuple:
             f"• کل کاربران حالا: {len(users_seen)}\n\n" + _tail)
 
 
+@client.on(events.NewMessage(pattern=r"^/(?:sc|soundcloud)(?:\s+(.+))?$"))
+async def cmd_soundcloud(e):
+    if not e.is_private:
+        return
+    if not feature_enabled("sc") and e.sender_id not in ADMIN_IDS:
+        await e.reply("⛔ «🎧 سانکلود» غیرفعال است.")
+        return
+    await note_user(e)
+    arg = (e.pattern_match.group(1) or "").strip()
+    if not arg:
+        flow[e.chat_id] = {"kind": "sc", "ts": time.time()}
+        await e.reply("🎧 لینک آهنگ را بفرست — مثلاً:\n"
+                      "`https://soundcloud.com/artist/track-name`", buttons=room_kb())
+        return
+    if not soundcloud.is_sc_url(arg):
+        await e.reply("❌ این لینک سانکلود نیست. شکل درست:\n"
+                      "`https://soundcloud.com/artist/track-name`")
+        return
+    status = await e.reply("⏳ اطلاعات آهنگ…")
+    await _sc_fetch_and_card(e.chat_id, soundcloud.extract_url(arg), status=status)
+
+
 @client.on(events.NewMessage(pattern=r"^/fixusers$"))
 async def cmd_fixusers(e):
     if e.sender_id not in ADMIN_IDS:
@@ -11264,7 +11296,7 @@ async def on_text(e):
                 return
         except Exception:
             pass
-    # 🧩 حالت انتظار «متین» (خلاصه/کلیدواژه/مصحح/لحن/ایموجی/آمار)
+    # 🧩 حالت انتظار «فرانسوی» (خلاصه/کلیدواژه/مصحح/لحن/ایموجی/آمار)
     _mts = MT_ST.get(e.chat_id)
     if _mts and _mts.get("step"):
         if _mt_handle_guard(e.text):
@@ -11662,6 +11694,22 @@ async def on_text(e):
                 else:
                     await safe_edit(status, f"❌ {str(ex)[:120]}")
             return
+    # 🎧 لینک سانکلود (هر جای متن)
+    try:
+        _sc = soundcloud
+        if _sc is not None and _sc.is_sc_url(e.text or ""):
+            _in_sc_room = (flow.get(e.chat_id) or {}).get("kind") == "sc"
+            if feature_enabled("sc") or e.sender_id in ADMIN_IDS:
+                url = _sc.extract_url(e.text or "")
+                status = await e.reply("⏳ اطلاعات آهنگ…")
+                await _sc_fetch_and_card(e.chat_id, url, status=status)
+                return
+            if _in_sc_room:
+                await e.reply("⛔ «🎧 سانکلود» غیرفعال است.")
+                return
+    except Exception as _ex:
+        print("sc hook:", _ex, flush=True)
+
     await e.reply(
         "🤔 متوجه نشدم چی می‌خواهی — یکی از دکمه‌های زیر را بزن:\n\n"
         "🗜 کم‌حجم کردن فایل → دکمهٔ «🗜 کم‌حجم کردن»\n"
@@ -11670,6 +11718,233 @@ async def on_text(e):
         "📖 راهنمای کامل → «📖 راهنما»",
         buttons=kb_for(e.chat_id),
     )
+
+
+# ═════════════════════════════════════════════════ 🎧 سانکلود (SoundCloud)
+SC_ST = {}                      # chat → {url, info, ts}
+SC_BUSY = set()                 # چت‌هایی که دانلود در جریان دارند
+SC_MAX_SEC_PER_TRACK = 60 * 45  # سقف ۴۵ دقیقه برای هر آهنگ (ضدِ فایلِ غول)
+
+
+def _sc_ready() -> tuple:
+    """(آماده؟، دلیلِ فارسی)"""
+    if not SC_OK or soundcloud is None:
+        return False, "ماژول soundcloud.py در پوشهٔ ربات نیست"
+    if not soundcloud.ytdlp_ready():
+        return False, "yt-dlp نصب نیست (`pip install yt-dlp`)"
+    return True, "آماده"
+
+
+def _sc_info_text(info: dict) -> str:
+    if soundcloud is None:
+        return "⚙️ ماژول سانکلود بارگذاری نشد."
+    lines = [f"🎧 **{info.get('title') or '?'}**",
+             f"👤 {info.get('artist') or '?'}",
+             f"⏱ {soundcloud.fmt_dur(info.get('duration'))}"]
+    if info.get("genre"):
+        lines.append(f"🏷 {str(info['genre'])[:40]}")
+    if info.get("is_set"):
+        n = int(info.get("count") or 0)
+        lines.append(f"📚 ست/پلی‌لیست: {n} آهنگ — تا {soundcloud.PLAYLIST_MAX} تا فرستاده می‌شود")
+    lines.append("")
+    lines.append("🔑 اکانت سانکلود: "
+                 + ("✅ وصل (SC_TOKEN) — کیفیت بالاتر و فایل اصلی"
+                    if soundcloud.has_token() else
+                    "⛔ مهمان — اگر آهنگی «Go+» بود کامل دانلود نمی‌شود"))
+    lines.append("")
+    lines.append("کیفیت را انتخاب کن:")
+    return "\n".join(lines)
+
+
+def _sc_kb():
+    return [[Button.inline("🎵 MP3 320", b"sc:mp3"),
+             Button.inline("🎼 کیفیت اصلی", b"sc:orig")],
+            [Button.inline("✖ لغو", b"sc:cancel")]]
+
+
+async def _sc_fetch_and_card(chat, url, status=None):
+    """اطلاعات آهنگ را می‌گیرد و کارت انتخاب کیفیت را می‌فرستد."""
+    okc, why = _sc_ready()
+    if not okc:
+        await client.send_message(chat, "⚙️ سانکلود آماده نیست: " + why)
+        return
+    t0 = time.time()
+    task = asyncio.ensure_future(asyncio.to_thread(soundcloud.fetch_info, url))
+    info = None
+    while True:
+        done, _ = await asyncio.wait({task}, timeout=6)
+        if done:
+            break
+        el = int(time.time() - t0)
+        try:
+            if status:
+                await status.edit(f"⏳ اطلاعات آهنگ… {el}ث")
+        except Exception:
+            pass
+        if el >= 45:
+            task.cancel()
+            break
+    try:
+        info = task.result()
+    except Exception as ex:
+        msg = soundcloud.classify_error(ex)
+        if status:
+            try:
+                await status.edit("😖 " + msg)
+                return
+            except Exception:
+                pass
+        await client.send_message(chat, "😖 " + msg)
+        return
+    SC_ST[chat] = {"url": url, "info": info, "ts": time.time()}
+    text = _sc_info_text(info)
+    if status:
+        try:
+            await status.edit(text, buttons=_sc_kb())
+            return
+        except Exception:
+            pass
+    await client.send_message(chat, text, buttons=_sc_kb())
+
+
+async def _sc_run(chat, mode, status=None):
+    """دانلود + ارسال به‌صورت «آهنگ» با عنوان/خواننده و نوار پیشرفت."""
+    st = SC_ST.get(chat) or {}
+    url = st.get("url")
+    if not url:
+        await client.send_message(chat, "⚠️ اول لینک آهنگ را بفرست.")
+        return
+    if chat in SC_BUSY:
+        await client.send_message(chat, "⏳ یک دانلود دیگر در جریان است — صبر کن.")
+        return
+    okc, why = _sc_ready()
+    if not okc:
+        await client.send_message(chat, "⚙️ سانکلود آماده نیست: " + why)
+        return
+    SC_BUSY.add(chat)
+    prog = {"stage": "شروع", "done": 0, "total": 0, "speed": 0}
+    msg = status
+    try:
+        if msg is None:
+            msg = await client.send_message(chat, "⏳ در حال دانلود…")
+        try:
+            from ytube import ensure_ffmpeg
+            await asyncio.to_thread(ensure_ffmpeg)
+        except Exception:
+            pass
+        task = asyncio.ensure_future(asyncio.to_thread(soundcloud.download, url, mode, prog))
+        t0 = time.time()
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=5)
+            if done:
+                break
+            el = int(time.time() - t0)
+            pct = int(100 * (prog.get("done") or 0) / prog["total"]) if prog.get("total") else 0
+            spd = soundcloud.fmt_size((prog.get("speed") or 0)) + "/s" if prog.get("speed") else "—"
+            bar = "█" * (pct // 10) + "░" * (10 - pct // 10)
+            try:
+                await msg.edit(f"🎧 دانلود از سانکلود…\n{bar} {pct}%\n"
+                               f"🔄 {prog.get('stage') or '—'} · {spd} · {el}ث")
+            except Exception:
+                pass
+            if el > 600:
+                task.cancel()
+                break
+        metas, big, warned = task.result()
+
+        try:
+            await msg.edit(f"📤 ارسال {len(metas)} فایل…")
+        except Exception:
+            pass
+        sent = 0
+        for m in metas:
+            try:
+                await client.send_file(
+                    chat, m["path"],
+                    caption=(f"🎧 {m['title'][:60]}\n👤 {m.get('artist') or 'SoundCloud'}"
+                             f"\n🎵 از سانکلود"),
+                    attributes=[DocumentAttributeAudio(
+                        int(m.get("duration") or 1),
+                        title=(m.get("title") or "?")[:60],
+                        performer=(m.get("artist") or "SoundCloud")[:60])])
+                sent += 1
+            except Exception as ex:
+                await client.send_message(chat, f"⚠️ ارسال یکی از فایل‌ها نشد: {str(ex)[:80]}")
+        soundcloud.cleanup([m["path"] for m in metas])
+        tail = ""
+        if big:
+            tail += f"\n⚠️ {big} فایل از سقف تلگرام (۴۸ مگ) بزرگ‌تر بود و فرستاده نشد."
+        if warned:
+            tail += "\n🚫 یک آهنگ فقط پیش‌نمایش ۳۰ثانیه‌ای داشت و ذخیره نشد."
+        try:
+            await msg.edit(f"✅ {sent} آهنگ از سانکلود فرستاده شد.{tail}")
+        except Exception:
+            if sent:
+                await client.send_message(chat, f"✅ {sent} آهنگ فرستاده شد.{tail}")
+    except Exception as ex:
+        try:
+            await msg.edit("😖 " + soundcloud.classify_error(ex))
+        except Exception:
+            await client.send_message(chat, "😖 " + soundcloud.classify_error(ex))
+    finally:
+        SC_BUSY.discard(chat)
+
+
+async def _sc_say(e, text, buttons=None):
+    """پاسخ به هر دو حالت: پیامِ کاربر یا کلیکِ دکمهٔ منوی اصلی."""
+    rep = getattr(e, "reply", None)
+    if callable(rep):                 # پیامِ کاربر
+        return await rep(text, buttons=buttons)
+    try:
+        await e.answer()                      # بستنِ «در حال اجرا» روی دکمه
+    except Exception:
+        pass
+    return await client.send_message(e.chat_id, text, buttons=buttons)
+
+
+@client.on(events.NewMessage(pattern=r"^🎧 سانکلود$"))
+async def btn_sc(e):
+    if not feature_enabled("sc"):
+        await _sc_say(e, "⛔ فعلاً «🎧 سانکلود» غیرفعال است.")
+        return
+    try:
+        await note_user(e)
+    except Exception:
+        pass
+    flow[e.chat_id] = {"kind": "sc", "ts": time.time()}
+    okc, why = _sc_ready()
+    await _sc_say(
+        e,
+        "🎧 **سانکلود**\n\n"
+        "لینک آهنگ، ست یا پلی‌لیست را بفرست؛ مثلاً:\n"
+        "`https://soundcloud.com/artist/track-name`\n"
+        "`https://soundcloud.com/artist/sets/my-set`\n\n"
+        "• آهنگ → MP3 ۳۲۰ یا کیفیت اصلی\n"
+        f"• ست → تا {soundcloud.PLAYLIST_MAX} آهنگ اول (قابل تغییر در کد)\n"
+        "• فایل‌ها با نام آهنگ/خواننده و کاور می‌آیند\n\n"
+        + ("✅ موتور آماده است." if okc else f"⚠️ {why}"),
+        buttons=room_kb())
+
+
+@client.on(events.CallbackQuery(pattern=r"^sc:"))
+async def sc_cb(e):
+    if e.sender_id not in ADMIN_IDS and not feature_enabled("sc"):
+        await e.answer("این قابلیت غیرفعال است.", alert=True)
+        return
+    try:
+        await e.answer()
+    except Exception:
+        pass
+    act = e.data.decode().split(":", 1)[1]
+    chat = e.chat_id
+    if act == "cancel":
+        SC_ST.pop(chat, None)
+        try:
+            await e.edit("✖ لغو شد.")
+        except Exception:
+            await client.send_message(chat, "✖ لغو شد.")
+        return
+    await _sc_run(chat, "mp3" if act == "mp3" else "orig", status=e.message)
 
 
 def _save_yt_cookies(text: str) -> bool:
@@ -11911,7 +12186,7 @@ async def on_file(e):
     if _priv_blocked(e.sender_id) and e.sender_id not in ADMIN_IDS:
         return
     await note_user(e)
-    # 🧩 متین: عکس/PDF در جریانِ ابزارهای متین
+    # 🧩 فرانسوی: عکس/PDF در جریانِ ابزارهای فرانسوی
     try:
         if await handle_mt_file(e):
             return
@@ -14993,6 +15268,7 @@ FEAT_NAMES = {
     "anten":    "📡 آنتن / پروکسی",
     "sd":       "📸 عکس خودمحو",
     "pdfcut":   "✂️ تیکه کردن PDF",
+    "sc":       "🎧 سانکلود (آهنگ)",
 }
 
 
@@ -15043,7 +15319,7 @@ def _kbt(label, resize=True):
 # ترتیب نمایش در پنل = ترتیب کیبورد اصلی (بالا → پایین)
 FEAT_ORDER = [
     "smart", "more", "trans", "fix",
-    "compress", "tag", "dl", "link", "pdfcut", "yt", "insta", "ai", "stt",
+    "compress", "tag", "dl", "link", "pdfcut", "yt", "insta", "sc", "ai", "stt",
     "bargh", "anten", "selfdes", "finder",
     "profile", "sub", "help", "support", "home",
 ]
@@ -17728,7 +18004,8 @@ def _smart_kb():
          Button.inline("🎙 ویس به متن", b"sm:open:stt")],
         [Button.inline("🤖 هوش مصنوعی", b"sm:open:ai"),
          Button.inline("🎬 یوتیوب/اینستا", b"sm:open:dl")],
-        [Button.inline("🧩 متین — متن، عکس، بازی", b"mt:home")],
+        [Button.inline("🎧 سانکلود — آهنگ و ست", b"sm:open:sc")],
+        [Button.inline("🧩 فرانسوی — متن، عکس، بازی", b"mt:home")],
         [Button.inline("🧠 حافظهٔ AI را پاک کن", b"sm:mem"),
          Button.inline("📝 گزارش مکالمه", b"sm:log")],
         [Button.inline("🧿 ابزارهای دیگر (بی‌اکانت)", b"sm:open:more")],
@@ -18112,6 +18389,7 @@ _OPEN_MAP = {
     "arch": "btn_arch", "dyn": "btn_dyn", "fix": "btn_fix", "trans": "btn_trans",
     "yt": "btn_yt", "insta": "btn_insta", "comp": "btn_compress", "tag": "btn_tag",
     "dl": "btn_dl", "link": "btn_link", "sd": "btn_selfdes", "finder": "btn_finder",
+    "sc": "btn_sc",                      # 🎧 سانکلود از هر پنلِ منوی اصلی
     "bargh": "btn_bargh", "anten": "btn_anten", "help": "btn_help",
     "meme": "btn_tools",
     # نسخهٔ گروهی (این دو در پیوی نبودن را رد می‌کنند)
@@ -20102,6 +20380,8 @@ KEY_DEFS = {
                  "https://github.com/settings/tokens", "GH_PAT"),
     "ghrepo":   ("📦 ریپوی گیت‌هاب", "user/repo (یا user/repo#branch)",
                  "", "GH_REPO"),
+    "sctoken":  ("🎧 سانکلود (اختیاری)", "کوکی oauth_token از soundcloud.com",
+                 "https://soundcloud.com/you/settings", "SC_TOKEN"),
 }
 
 
@@ -20269,6 +20549,11 @@ async def handle_admin_key_text(e):
                       "`github_pat_` (fine-grained) شروع شود.\n"
                       "ساخت توکن: https://github.com/settings/tokens")
         return
+    if name == "sctoken" and not re.match(r"^[\w\-\.%~]{20,}$", t):
+        await e.reply("❌ این شکل توکن سانکلود نیست (رشتهٔ بلندِ oauth_token).\n"
+                      "ساخت: soundcloud.com → DevTools → Application → Cookies → "
+                      "`oauth_token` → مقدارش را کپی کن.")
+        return
     if name == "ghrepo" and not re.match(r"^[\w.\-]+/[\w.\-]+(#\S+)?$", t):
         await e.reply("❌ ریپو را به شکل `user/repo` بفرست (اختیاری: `user/repo#branch`).")
         return
@@ -20286,7 +20571,8 @@ async def handle_admin_key_text(e):
         okk, msg = await _key_test()
         extra = "\n\n" + ("✅ تست: " + str(msg)[:120] if okk else "⚠️ تست ناموفق: " + str(msg)[:150])
     # 🔐 پیامِ حاوی راز را پاک کن (تا در تاریخچه نماند)
-    if name in ("ghpat", "ghrepo", "ai", "removebg", "reddit", "spotify", "deepai"):
+    if name in ("ghpat", "ghrepo", "sctoken", "ai", "removebg", "reddit",
+                "spotify", "deepai"):
         try:
             await e.delete()
         except Exception:
@@ -23992,7 +24278,7 @@ def _more_text() -> str:
             "• 🖼 فیلتر عکس — ۱۲ فیلتر روی عکس خودت\n"
             "• 🎨 تصویر با AI — توصیف بده، عکس بگیر (رایگان، بدون کلید)\n"
             "• 🙈 اسپویلر — متن یا عکس با یک کلیک دیده شود\n"
-            "• 🧸 پک استیکر — آرشیو استیکرها + ZIP\n"
+            "• 🧸 پک استیکر — آرشیو استیکرها + ZIP\n"            "• 🎧 سانکلود — آهنگ/ست از soundcloud.com با MP3 320 یا کیفیت اصلی\n"
             "• 🔒 فایل رمزدار — قفل و بازکردن با رمز\n"
             "• 🗂 آرشیو و هوشمند — جستجو، خلاصه، نوشتن\n"
             "• 🧠 حافظهٔ AI — پاک‌کردن گفتگو\n"
@@ -24015,6 +24301,7 @@ def _more_kb():
          Button.inline("🙈 اسپویلر", b"e2:spoil")],
         [Button.inline("🎬 یوتیوب", b"mo:o:yt"),
          Button.inline("📸 اینستاگرام", b"mo:o:insta")],
+        [Button.inline("🎧 سانکلود — آهنگ و ست", b"mo:o:sc")],
         [Button.inline("🗜 کم‌حجم کردن", b"mo:o:comp"),
          Button.inline("🏷 تگ فایل", b"mo:o:tag")],
         [Button.inline("📥 کانال محدود", b"mo:o:dl"),
@@ -24035,7 +24322,7 @@ def _more_kb():
          Button.inline("📡 آنتن", b"mo:o:anten")],
         [Button.inline("🧠 حافظهٔ AI", b"sm:mem"),
          Button.inline("📝 گزارش مکالمه", b"sm:log")],
-        [Button.inline("🧩 متین — متن و بازی", b"mt:home")],
+        [Button.inline("🧩 فرانسوی — متن و بازی", b"mt:home")],
         [Button.inline("📚 کاتالوگ ۲۱۰ قابلیت", b"ct:home")],
         [Button.inline("🧠 اکانت هوشمند (اکانتی‌ها)", b"sm:home")],
         [Button.inline("✖ بستن", b"mo:close")],
@@ -29092,8 +29379,8 @@ async def _ub2_handle_text(e, st) -> bool:
     return False
 
 
-# ═══════════════ 🧩 متین — بخشی از خودِ همین ربات ═══════════════
-# متین یک ربات جدا نیست؛ ماژول‌هایش (متن، بازی، عکس، ابزار) داخل همین پروسه
+# ═══════════════ 🧩 فرانسوی — بخشی از خودِ همین ربات ═══════════════
+# فرانسوی یک ربات جدا نیست؛ ماژول‌هایش (متن، بازی، عکس، ابزار) داخل همین پروسه
 # import می‌شوند و مثل بقیهٔ دکمه‌های ربات کار می‌کنند: متن → ابزار متنی،
 # عکس → ابزار عکس، PDF → اطلاعات/جداکردن صفحه، دکمه → بازی.
 import matin_bridge as MT
@@ -29111,14 +29398,14 @@ def _mt_num(n) -> str:
 def _mt_text() -> str:
     st = MT.features_stats()
     ok = sum(1 for _k, _l, r in MT.img_tools() if r)
-    return (f"🧩 **متین** — بخشی از خودِ همین ربات\n"
+    return (f"🧩 **فرانسوی** — بخشی از خودِ همین ربات\n"
             f"{MT.summary_line()}\n\n"
-            f"📋 {_mt_num(st['total'])} قابلیت متین · ✅ {_mt_num(st['ok'])} · "
+            f"📋 {_mt_num(st['total'])} قابلیت فرانسوی · ✅ {_mt_num(st['ok'])} · "
             f"🔑 {_mt_num(st['key'])}\n"
             f"🖼 {_mt_num(ok)} ابزار عکس · ✍️ {_mt_num(6)} ابزار متن · "
             f"🎮 {_mt_num(4)} بازی · 🧮 ماشین‌حساب و PDF\n\n"
             "همهٔ این‌ها داخل همین ربات اجرا می‌شوند — نه ربات دوم، نه سرور جدا:\n"
-            "• 📋 فهرست کامل ۹۹ قابلیت متین با دسته‌بندی و وضعیت\n"
+            "• 📋 فهرست کامل ۹۹ قابلیت فرانسوی با دسته‌بندی و وضعیت\n"
             "• ✍️ ابزارهای متنی: خلاصه، کلیدواژه، مصحح، لحن، ایموجی، آمار\n"
             "• 🖼 ابزارهای عکس: استیکر، برش، فیلتر، میم، ساعت روی عکس، حذف پس‌زمینه\n"
             "• 🧮 ابزارها: ماشین‌حساب دقیق، اطلاعات PDF، جداکردن صفحهٔ PDF\n"
@@ -29128,11 +29415,11 @@ def _mt_text() -> str:
 
 def _mt_kb():
     return [
-        [Button.inline("📋 قابلیت‌های متین", b"mt:feat:0"),
+        [Button.inline("📋 قابلیت‌های فرانسوی", b"mt:feat:0"),
          Button.inline("✍️ ابزارهای متنی", b"mt:txt")],
         [Button.inline("🖼 ابزارهای عکس", b"mt:img"),
          Button.inline("🧮 ابزارها", b"mt:tool")],
-        [Button.inline("🎮 بازی‌های متین", b"mt:games")],
+        [Button.inline("🎮 بازی‌های فرانسوی", b"mt:games")],
         [Button.inline("📖 راهنما و اسناد", b"mt:docs")],
         [Button.inline("🔙 بازگشت به اکانت هوشمند", b"sm:home")],
     ]
@@ -29141,7 +29428,7 @@ def _mt_kb():
 def _mt_txt_kb():
     return [
         [Button.inline("📝 خلاصه‌سازی", b"mt:t:sum"), Button.inline("🔑 کلیدواژه‌ها", b"mt:t:kw")],
-        [Button.inline("✍️ مصحح متین", b"mt:t:fix"), Button.inline("🎩 تغییر لحن", b"mt:t:style")],
+        [Button.inline("✍️ مصحح فرانسوی", b"mt:t:fix"), Button.inline("🎩 تغییر لحن", b"mt:t:style")],
         [Button.inline("🎉 ایموجی‌فای", b"mt:t:emoji"), Button.inline("📊 آمار متن", b"mt:t:stats")],
         [Button.inline("🔙 بازگشت", b"mt:home")],
     ]
@@ -29167,7 +29454,7 @@ def _mt_feat_kb(page: int = 0):
 def _mt_feat_text(page: int = 0) -> str:
     items, page, pages = MT.features_page(page, 8)
     st = MT.features_stats()
-    head = (f"📋 قابلیت‌های متین — {_mt_num(st['total'])} مورد\n"
+    head = (f"📋 قابلیت‌های فرانسوی — {_mt_num(st['total'])} مورد\n"
             f"✅ {_mt_num(st['ok'])} آماده · 🔑 {_mt_num(st['key'])} نیازمند کلید AI\n"
             f"📄 صفحهٔ {_mt_num(page + 1)} از {_mt_num(pages)}\n")
     lines = [head]
@@ -29177,14 +29464,14 @@ def _mt_feat_text(page: int = 0) -> str:
             cur = it["cat"]
             lines.append(f"\n▫️ {it['cat']} — {it['cat_title']}")
         lines.append(f"• {it['status']} {it['code']} · {it['title']}")
-    lines.append("\nℹ️ وضعیت‌ها عیناً از فایل FEATURES.md خودِ متین خوانده می‌شود.")
+    lines.append("\nℹ️ وضعیت‌ها عیناً از فایل FEATURES.md خودِ فرانسوی خوانده می‌شود.")
     return "\n".join(lines)
 
 
 def _mt_cats_text() -> str:
     cats = MT.feature_categories()
     feats = MT.features()
-    lines = ["🗂 دسته‌های متین:", ""]
+    lines = ["🗂 دسته‌های فرانسوی:", ""]
     for c, title in cats.items():
         n = sum(1 for x in feats if x["cat"] == c)
         ok = sum(1 for x in feats if x["cat"] == c and x["status"] == "✅")
@@ -29224,7 +29511,7 @@ def _mt_img_kb():
 
 def _mt_img_text() -> str:
     ok = sum(1 for _k, _l, r in MT.img_tools() if r)
-    return (f"🖼 **ابزارهای عکس متین** — {_mt_num(ok)} ابزار آماده\n\n"
+    return (f"🖼 **ابزارهای عکس فرانسوی** — {_mt_num(ok)} ابزار آماده\n\n"
             "یکی را انتخاب کن، بعد عکس را بفرست (یا روی عکسی که فرستادی "
             "ریپلای کن و دکمه را بزن).\n"
             "برای «نوشتن متن» و «میم» متن را در کپشن همان عکس بنویس.\n\n"
@@ -29241,7 +29528,7 @@ def _mt_tool_kb():
 
 
 def _mt_tool_text() -> str:
-    return ("🧮 **ابزارهای متین**\n\n"
+    return ("🧮 **ابزارهای فرانسوی**\n\n"
             "• ماشین‌حساب: عبارت را بفرست (۲*(۳+۴)، sqrt(۱۶)، ۱۲٪ از ۵۰۰؟ نه — "
             "فقط ریاضی: `2^10`، `sqrt(16)`)\n"
             "• اطلاعات PDF: فایل PDF را بفرست\n"
@@ -29277,13 +29564,13 @@ async def _mt_run_text_tool(e, step: str, text: str):
         return
     if step == "sum":
         res = MT.txt_summarize(t, 3)
-        await e.reply(f"📝 خلاصهٔ متین:\n\n{res}")
+        await e.reply(f"📝 خلاصهٔ فرانسوی:\n\n{res}")
     elif step == "kw":
         kws = MT.txt_keywords(t, 8)
         await e.reply("🔑 کلیدواژه‌ها:\n\n" + (" · ".join(kws) if kws else "—"))
     elif step == "fix":
         fixed, n = MT.txt_fix(t)
-        await e.reply(f"✍️ مصحح متین ({_mt_num(n)} تغییر):\n\n{fixed}")
+        await e.reply(f"✍️ مصحح فرانسوی ({_mt_num(n)} تغییر):\n\n{fixed}")
     elif step == "style":
         await e.reply("🎩 رسمی:\n" + MT.txt_style(t, "formal")[:1500]
                       + "\n\n💬 خودمانی:\n" + MT.txt_style(t, "casual")[:1500])
@@ -29296,7 +29583,7 @@ async def _mt_run_text_tool(e, step: str, text: str):
     elif step == "stats":
         s = MT.txt_stats(t)
         if not s:
-            await e.reply("⛔ ماژول متنِ متین آماده نیست.")
+            await e.reply("⛔ ماژول متنِ فرانسوی آماده نیست.")
         else:
             await e.reply("📊 آمار متن:\n" + "\n".join(
                 f"• {k}: {_mt_num(v)}" for k, v in s.items())
@@ -29378,9 +29665,9 @@ async def on_mt_cb(e):
             return
         txt = (f"{it['status']} **{it['code']} — {it['title']}**\n\n"
                f"🗂 دسته: {it['cat']} — {it['cat_title']}\n"
-               f"📌 وضعیت در خودِ متین: {it['status']}\n\n"
+               f"📌 وضعیت در خودِ فرانسوی: {it['status']}\n\n"
                "ℹ️ این مورد بخشی از خودِ همین ربات است؛ اگر ابزار اجرایی‌اش "
-               "داخل ربات آماده باشد از منوی «🧩 متین» در دسترس است "
+               "داخل ربات آماده باشد از منوی «🧩 فرانسوی» در دسترس است "
                "(متن، عکس، بازی، PDF، ماشین‌حساب).")
         await say(txt, [[Button.inline("🔙 فهرست", f"mt:feat:{MT_PAGE.get(chat, 0)}".encode())]])
         return
@@ -29388,7 +29675,7 @@ async def on_mt_cb(e):
         await say(_mt_cats_text(), [[Button.inline("🔙 فهرست", b"mt:feat:0")]])
         return
     if data == "txt":
-        await say("🧠 ابزارهای متنی متین\n\nیکی را انتخاب کن، بعد متن را بفرست.\n"
+        await say("🧠 ابزارهای متنی فرانسوی\n\nیکی را انتخاب کن، بعد متن را بفرست.\n"
                   "همه آفلاین و بدون کلید کار می‌کنند.", _mt_txt_kb())
         return
     if data.startswith("t:"):
@@ -29401,7 +29688,7 @@ async def on_mt_cb(e):
                   [[Button.inline("✖ لغو", b"mt:home")]])
         return
     if data == "games":
-        await say("🎮 بازی‌های متین — داخل همین ربات\n\n"
+        await say("🎮 بازی‌های فرانسوی — داخل همین ربات\n\n"
                   "بازی تک‌نفره است و نوبت خودش جلو می‌رود.",
                   _mt_games_kb())
         return
@@ -29472,7 +29759,7 @@ async def on_mt_cb(e):
         await say(_mt_tool_text(), _mt_tool_kb())
         return
     if data == "docs":
-        await say("📖 اسناد خودِ پروژهٔ متین — همان‌ها که در بسته بود.",
+        await say("📖 اسناد خودِ پروژهٔ فرانسوی — همان‌ها که در بسته بود.",
                   _mt_docs_kb())
         return
     if data.startswith("d:"):
@@ -29484,7 +29771,7 @@ async def on_mt_cb(e):
 
 
 async def handle_mt_file(e) -> bool:
-    """📎 فایل/عکس در جریانِ ابزارهای متین (عکس، PDF) — از on_file صدا زده می‌شود."""
+    """📎 فایل/عکس در جریانِ ابزارهای فرانسوی (عکس، PDF) — از on_file صدا زده می‌شود."""
     st = MT_ST.get(e.chat_id)
     if not st or not str(st.get("step", "")).startswith(("img:", "pdf:")):
         return False

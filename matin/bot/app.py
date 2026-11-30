@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""ربات متین — رابط دکمه‌ای کامل (aiogram 3).
+"""ربات فرانسوی — رابط دکمه‌ای کامل (aiogram 3).
 
 اصل طراحی: هیچ‌جا کاربر آی‌دی نمی‌زند. یا دکمه می‌زند، یا از لیست چت‌های
 خودش انتخاب می‌کند، یا متن را می‌فرستد.
@@ -43,7 +43,7 @@ class Flow(StatesGroup):
 def cat_text(code: str) -> tuple[str, "K.KB | None"]:
     s_pick = "👉 اول اکشن را انتخاب کن، بعد چت مقصد را از لیست خودت."
     table = {
-        "A": ("⌨️ <b>اکشن‌های جعلی</b>\n\nتلگرام ۱۸ نوع اکشن دارد؛ متین همه را بدون "
+        "A": ("⌨️ <b>اکشن‌های جعلی</b>\n\nتلگرام ۱۸ نوع اکشن دارد؛ فرانسوی همه را بدون "
               "انجام کار واقعی نشان می‌دهد.\n" + s_pick, K.fake_menu()),
         "B": ("✍️ <b>نوشتن آرام</b>\n\n• <b>حرف‌به‌حرف</b>: یک پیام می‌فرستد و "
               "آرام‌آرام کاملش می‌کند (بدون اسپم).\n• <b>کلمه‌به‌کلمه</b>: هر کلمه "
@@ -71,7 +71,7 @@ def cat_text(code: str) -> tuple[str, "K.KB | None"]:
               "بعد ضدلینک، ضدفوروارد، ضدفلود، خوش‌آمد، قفل‌ها و سقف اخطار را "
               "با دکمه روشن/خاموش کن.",
               K.kb([[("👥 انتخاب گروه", "grp:pick")], K.HOME])),
-        "H": ("🧠 <b>آرشیو و جستجو</b>\n\nمتین پیام‌های اکانتت را ذخیره می‌کند تا "
+        "H": ("🧠 <b>آرشیو و جستجو</b>\n\nفرانسوی پیام‌های اکانتت را ذخیره می‌کند تا "
               "بعداً جستجو کنی.\n• <b>جستجوی ساده</b>: عین کلمه را پیدا می‌کند.\n"
               "• <b>جستجوی معنایی</b>: با غلط املایی و شکل‌های دیگر کلمه هم می‌گیرد "
               "(n-gram + TF-IDF، بدون اینترنت).",
@@ -97,7 +97,7 @@ async def cmd_start(msg: Message) -> None:
     await db.upsert_user(msg.from_user.id, msg.from_user.username)  # type: ignore[union-attr]
     acc = await db.get_account(msg.from_user.id)
     txt = (
-        "سلام! من <b>متین</b> هستم 🤖\n\n"
+        "سلام! من <b>فرانسوی</b> هستم 🤖\n\n"
         "اول اکانتت را وصل کن؛ بعد همه‌ی ابزارها روی اکانت خودت فعال می‌شوند و "
         "می‌توانی از همین‌جا یا از داخل چت‌هایت با دکمه و دستور استفاده کنی.\n\n"
         "<i>توصیه‌ی امنیتی: برای این کار از اکانت دوم استفاده کن.</i>"
@@ -115,7 +115,7 @@ async def cmd_start(msg: Message) -> None:
 @router.callback_query(F.data == "home")
 async def cb_home(cq: CallbackQuery) -> None:
     acc = await db.get_account(cq.from_user.id)
-    await show(cq, "🏠 <b>منوی متین</b>\nیک دسته را انتخاب کن:",
+    await show(cq, "🏠 <b>منوی فرانسوی</b>\nیک دسته را انتخاب کن:",
                K.home(bool(acc), acc["username"] if acc else ""))
 
 
@@ -745,7 +745,7 @@ async def on_image(msg: Message, state: FSMContext) -> None:
             out = media.to_sticker(raw)
             await msg.answer_sticker(BufferedInputFile(out, filename="s.webp"))
         elif mode == "text":
-            out = media.text_on_image(raw, data.get("caption") or "متین")
+            out = media.text_on_image(raw, data.get("caption") or "فرانسوی")
             await msg.answer_photo(BufferedInputFile(out, filename="meme.png"))
         elif mode == "filt":
             out = media.apply_filter(raw, data.get("filt") or "grayscale")
@@ -993,7 +993,7 @@ async def bl_list(cq: CallbackQuery) -> None:
         rows.append([(("🚫 " if blocked else "✅ ") + (c["name"] or str(c["id"])),
                       f"bl:tog:{c['id']}")])
     rows.append([("⬅️ بازگشت", "cat:J"), ("🏠 منو", "home")])
-    await show(cq, "🚫 هر چتی که علامت 🚫 دارد، متین در آن هیچ کاری نمی‌کند.", K.kb(rows))
+    await show(cq, "🚫 هر چتی که علامت 🚫 دارد، فرانسوی در آن هیچ کاری نمی‌کند.", K.kb(rows))
 
 
 @router.callback_query(F.data.startswith("bl:tog:"))
@@ -1042,8 +1042,8 @@ async def prof_color(cq: CallbackQuery) -> None:
 async def prof_color_pick(cq: CallbackQuery, state: FSMContext) -> None:
     color = (cq.data or "").split(":", 1)[1]
     data = await state.get_data()
-    me_name = data.get("my_name") or "متین"
-    png = media.poster_pfp(me_name, "متین", color)
+    me_name = data.get("my_name") or "فرانسوی"
+    png = media.poster_pfp(me_name, "فرانسوی", color)
     await cq.message.answer_photo(BufferedInputFile(png, filename="pfp.png"),
                                   caption=f"🎨 رنگ «{color}» — اگر پسندیدی، "
                                           "با `.پروفایل` روی اکانتت بگذار.",
@@ -1147,7 +1147,7 @@ async def arch_export(cq: CallbackQuery, state: FSMContext) -> None:
                    K.back("cat:H"))
         return
     st = backup.stats(rows)
-    page = backup.export_html(rows, "آرشیو متین")
+    page = backup.export_html(rows, "آرشیو فرانسوی")
     data = backup.export_json(rows)
     await cq.message.answer_document(
         BufferedInputFile(page.encode("utf-8"), filename="matin-archive.html"),

@@ -198,7 +198,7 @@ async def rotate_once(client, settings: dict[str, Any], uid: int,
         if state.last_story != day_key:
             try:
                 ok = await extras.post_story(client, media.clock_pfp(None, now),
-                                             "🤖 استوری روزانه‌ی متین")
+                                             "🤖 استوری روزانه‌ی فرانسوی")
                 if ok:
                     state.last_story = day_key
                     done.append("story=daily")

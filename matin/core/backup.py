@@ -97,7 +97,7 @@ def export_json(rows: Iterable[dict[str, Any]], pretty: bool = True) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2 if pretty else None)
 
 
-def export_html(rows: Iterable[dict[str, Any]], title: str = "آرشیو متین") -> str:
+def export_html(rows: Iterable[dict[str, Any]], title: str = "آرشیو فرانسوی") -> str:
     items = list(rows)
     cards = []
     for r in items:
@@ -119,7 +119,7 @@ def export_html(rows: Iterable[dict[str, Any]], title: str = "آرشیو متی�
  .t{{font-size:14px;line-height:1.9;word-wrap:break-word}}
 </style></head><body>
 <h1>{html.escape(title)}</h1>
-<div class="sub">{len(items)} پیام · ساخته‌شده با ربات متین</div>
+<div class="sub">{len(items)} پیام · ساخته‌شده با ربات فرانسوی</div>
 {"".join(cards) if cards else '<div class="sub">آرشیو خالی است.</div>'}
 </body></html>"""
 

@@ -32,7 +32,7 @@ FIELDS: dict[str, tuple[Any, str, Any, Any, str, Any]] = {
     # ── پروفایل (C) ───────────────────────────────
     "profile.rotate_min": (60, "چرخش عکس پروفایل", 5, 1440, "دقیقه", 5),
     "profile.clock": (False, "ساعت روی عکس پروفایل", None, None, "", None),
-    "profile.bio": ("🕒 {time} | {weekday} | متین", "قالب بیوی پویا", None, None, "", None),
+    "profile.bio": ("🕒 {time} | {weekday} | فرانسوی", "قالب بیوی پویا", None, None, "", None),
     "profile.name": ("{name}", "قالب نام", None, None, "", None),
     "profile.story_daily": (False, "استوری خودکار روزانه", None, None, "", None),
     # ── عمومی ─────────────────────────────────────

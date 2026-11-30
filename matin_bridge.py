@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""🧩 پلِ «متین» — کدِ پروژهٔ متین را داخل همین ربات اجرا می‌کند.
+"""🧩 پلِ «فرانسوی» — کدِ پروژهٔ فرانسوی را داخل همین ربات اجرا می‌کند.
 
-ایده: به‌جای بازنویسی، همان ماژول‌های خالصِ پروژهٔ متین
+ایده: به‌جای بازنویسی، همان ماژول‌های خالصِ پروژهٔ فرانسوی
 (`core/texttools.py`, `core/games/*`, `core/media.py`, `core/extras.py`, `core/gifts.py`)
 مستقیم import می‌شوند و از دکمه‌های ربات ما صدا زده می‌شوند.
 
@@ -78,7 +78,7 @@ def summary_line() -> str:
     load()
     ok = sum(1 for v in STATUS.values() if v == "ok")
     bad = [k for k, v in STATUS.items() if v != "ok"]
-    out = f"🧩 متین: {ok}/{len(STATUS)} ماژول آماده"
+    out = f"🧩 فرانسوی: {ok}/{len(STATUS)} ماژول آماده"
     if bad:
         out += "\n⚠️ نصب‌نشده/ناقص: " + ", ".join(bad)
     return out
@@ -88,7 +88,7 @@ def summary_line() -> str:
 def txt_summarize(text: str, n: int = 3) -> str:
     t = mod("texttools")
     if not t:
-        return "⛔ ماژول متنِ متین بارگذاری نشد."
+        return "⛔ ماژول متنِ فرانسوی بارگذاری نشد."
     try:
         out = t.summarize(text or "", max_sentences=max(1, min(6, int(n))))
         return out or "چیزی برای خلاصه‌کردن پیدا نشد."
@@ -222,7 +222,7 @@ _TAG_RE = re.compile(r"</?(?:b|i|u|s|code|pre|a|strong|em|blockquote|tg-spoiler)
 
 
 def strip_html(t: str) -> str:
-    """متین HTML تلگرام می‌دهد، ربات ما مارک‌داون — تگ‌ها حذف می‌شوند."""
+    """فرانسوی HTML تلگرام می‌دهد، ربات ما مارک‌داون — تگ‌ها حذف می‌شوند."""
     t = _TAG_RE.sub("", str(t or ""))
     return (t.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
              .replace("&quot;", '"').replace("&#39;", "'"))
@@ -249,14 +249,14 @@ def game_move(kind: str, g, uid: int, payload: str):
         return (False, f"⚠️ حرکت نامعتبر: {type(ex).__name__}: {str(ex)[:70]}")
 
 
-# ── فهرست قابلیت‌های متین (از FEATURES.md) ────────────────────────────────
+# ── فهرست قابلیت‌های فرانسوی (از FEATURES.md) ────────────────────────────────
 _CAT_RE = re.compile(r"^##\s+([A-Z])\s+—\s+(.+?)\s*\((.+?)\)\s*$")
 _ITEM_RE = re.compile(r"^\|\s*\**([A-Z]\d+)\**\s*\|\s*(.+?)\s*\|\s*(\S+)\s*")
 _feat_cache = None
 
 
 def features():
-    """[{'code','title','cat','cat_title','status'}] — از فایل FEATURES.md خود متین"""
+    """[{'code','title','cat','cat_title','status'}] — از فایل FEATURES.md خود فرانسوی"""
     global _feat_cache
     if _feat_cache is not None:
         return _feat_cache
@@ -347,7 +347,7 @@ def img_apply(key: str, data: bytes, text: str = "") -> tuple[bytes, str, str]:
     """اجرای ابزار عکس. برمی‌گرداند: (بایت‌ها، نام فایل، توضیح)."""
     m = mod("media")
     if m is None:
-        raise RuntimeError("ماژول عکسِ متین آماده نیست (Pillow؟)")
+        raise RuntimeError("ماژول عکسِ فرانسوی آماده نیست (Pillow؟)")
     if key in _FILTER_KEYS:
         return m.apply_filter(data, key), f"matin-{key}.png", f"فیلتر «{key}» اعمال شد"
     if key == "sticker":
@@ -359,7 +359,7 @@ def img_apply(key: str, data: bytes, text: str = "") -> tuple[bytes, str, str]:
     if key == "clock":
         return m.clock_pfp(data), "matin-clock.png", "ساعت و تاریخ روی عکس"
     if key == "poster":
-        return m.poster_pfp((text or "متین")[:40]), "matin-poster.png", "پوستر"
+        return m.poster_pfp((text or "فرانسوی")[:40]), "matin-poster.png", "پوستر"
     if key == "removebg":
         return m.remove_bg(data), "matin-nobg.png", "پس‌زمینهٔ یکدست حذف شد"
     if key == "text":
@@ -375,7 +375,7 @@ def img_apply(key: str, data: bytes, text: str = "") -> tuple[bytes, str, str]:
 def calc(expr: str) -> str:
     e = mod("extras")
     if e is None:
-        raise RuntimeError("ماژول ابزارهای متین آماده نیست")
+        raise RuntimeError("ماژول ابزارهای فرانسوی آماده نیست")
     try:
         return e.fmt_num(e.calc(expr))
     except Exception as ex:
@@ -385,21 +385,21 @@ def calc(expr: str) -> str:
 def pdf_info(raw: bytes) -> dict:
     e = mod("extras")
     if e is None:
-        raise RuntimeError("ماژول متین آماده نیست")
+        raise RuntimeError("ماژول فرانسوی آماده نیست")
     return e.pdf_info(raw)
 
 
 def pdf_split(raw: bytes, page: int) -> bytes:
     e = mod("extras")
     if e is None:
-        raise RuntimeError("ماژول متین آماده نیست")
+        raise RuntimeError("ماژول فرانسوی آماده نیست")
     return e.pdf_split(raw, page)
 
 
 def pdf_merge(files: list[bytes]) -> bytes:
     e = mod("extras")
     if e is None:
-        raise RuntimeError("ماژول متین آماده نیست")
+        raise RuntimeError("ماژول فرانسوی آماده نیست")
     return e.pdf_merge(files)
 
 
@@ -409,5 +409,5 @@ def spoiler(text: str) -> str:
 
 def info_line() -> str:
     st = features_stats()
-    return (f"🧩 **متین** — {st['total']} قابلیت · ✅ {st['ok']} · 🔑 {st['key']} · "
+    return (f"🧩 **فرانسوی** — {st['total']} قابلیت · ✅ {st['ok']} · 🔑 {st['key']} · "
             f"🟡 {st['part']}")

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""همه‌ی کیبوردهای ربات متین — یک‌جا و دسته‌بندی‌شده."""
+"""همه‌ی کیبوردهای ربات فرانسوی — یک‌جا و دسته‌بندی‌شده."""
 from __future__ import annotations
 
 from typing import Iterable
