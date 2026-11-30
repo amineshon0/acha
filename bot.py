@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.50.0"
+BOT_VERSION = "v25.51.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -10361,6 +10361,82 @@ async def cmd_soundcloud(e):
     await _sc_fetch_and_card(e.chat_id, soundcloud.extract_url(arg), status=status)
 
 
+@client.on(events.NewMessage(pattern=r"^/sctest$"))
+async def cmd_sc_test(e):
+    """🔍 خودآزماییِ سانکلود — می‌گوید کدام حلقه مشکل دارد."""
+    if not e.is_private:
+        return
+    if e.sender_id not in ADMIN_IDS:
+        await e.reply("ℹ️ این دستور فقط برای مدیر است.")
+        return
+    lines = ["🔍 **خودآزماییِ سانکلود**", ""]
+    # ۱) ماژول
+    lines.append(("✅" if (SC_OK and soundcloud is not None) else "❌") +
+                 " ماژول `soundcloud.py`")
+    if not (SC_OK and soundcloud is not None):
+        lines.append("   ← فایلِ `soundcloud.py` کنارِ `bot.py` نیست؛ کیتِ تازه را آپلود کن.")
+        await e.reply("\n".join(lines))
+        return
+    # ۲) yt-dlp
+    ver = "?"
+    try:
+        from importlib.metadata import version as _v
+        ver = _v("yt-dlp")
+    except Exception:
+        try:
+            import yt_dlp.version as _ydv
+            ver = getattr(_ydv, "__version__", "?")
+        except Exception:
+            ver = "?"
+    try:
+        import yt_dlp as _yd
+        _ = _yd.YoutubeDL                       # متدِ اصلی هم باید باشد
+        okv = True
+    except Exception as ex:
+        okv = False
+        ver = ver if ver != "?" else type(ex).__name__
+    lines.append(("✅" if okv else "❌") + f" موتورِ yt-dlp — نسخه: `{ver}`")
+    if not okv:
+        lines.append("   ← روی سرور نصب نیست: `pip install -U yt-dlp`")
+    # ۳) ffmpeg
+    try:
+        okf = bool(soundcloud.ffmpeg_ready())
+    except Exception:
+        okf = False
+    lines.append(("✅" if okf else "⚠️") + " ffmpeg " +
+                 ("هست (MP3 320 فعال)" if okf else
+                  "نیست ⇒ فایل‌ها «کیفیت اصلی» می‌آیند (کار می‌کند، فقط MP3 نیست)"))
+    # ۴) توکن
+    try:
+        okt = bool(soundcloud.has_token())
+    except Exception:
+        okt = False
+    lines.append(("✅" if okt else "⚪️") + " اکانت/توکنِ سانکلود " +
+                 ("تنظیم شده" if okt else "تنظیم نشده (اختیاری)"))
+    # ۵) سوئیچِ قابلیت
+    lines.append(("✅" if feature_enabled("sc") else "⚠️") + " قابلیت در «⚙️ قابلیت‌ها»")
+    # ۶) دسترسیِ شبکه + یک آهنگِ واقعی
+    probe = "https://soundcloud.com/forss/flickermood"
+    if not okv:
+        lines.append("⚪️ شبکه/سرویس — تست نشد (اول موتورِ yt-dlp را درست کن)")
+    else:
+        t0 = time.time()
+        try:
+            info = await asyncio.to_thread(soundcloud.fetch_info, probe)
+            dt = time.time() - t0
+            lines.append(f"✅ شبکه/سرویس — «{str(info.get('title'))[:30]}» در {dt:.1f}ث")
+            lines.append("   یعنی سرور می‌تواند از ساندکلاد دانلود کند.")
+        except Exception as ex:
+            lines.append("❌ شبکه/سرویس — " + soundcloud.classify_error(ex))
+            lines.append("   اگر اینجا ❌ شد، مشکل از سرور است نه از آهنگِ تو "
+                         "(ساندکلاد به IPِ سرور گیر می‌دهد) — چند ساعت بعد امتحان کن.")
+    lines.append("")
+    lines.append("📌 اگر همه ✅ بود ولی آهنگِ خودت دانلود نشد، همان لینک را دوباره بفرست؛ "
+                 "اگر باز نشد، پیامِ ربات را برایم بفرست (چه نوشت؟).")
+    lines.append("⚠️ یادت باشد بعد از آپلودِ کدِ تازه، یک بار Re-run بزنی؛ وگرنه ربات همان کدِ قدیم را دارد.")
+    await e.reply("\n".join(lines))
+
+
 @client.on(events.NewMessage(pattern=r"^/fixusers$"))
 async def cmd_fixusers(e):
     if e.sender_id not in ADMIN_IDS:
@@ -11268,6 +11344,10 @@ async def on_text(e):
     #    خودِ برچسبِ دکمه را سوال حساب می‌کرد و جواب می‌داد
     if _tt in _menu_texts():
         return
+    # 🎧 هر لینکِ سانکلود، پیش از هر «حالت انتظار» یا گفتگوی AI، به بخشِ خودش می‌رود
+    #    (باگِ گزارش‌شده: لینک وسطِ یک جریانِ دیگر گم می‌شد و جوابِ «متوجه نشدم» می‌گرفت)
+    if await _sc_link_hook(e):
+        return
     # ✍️ حالت انتظار «مصحح عبارت»
     _fx = FIX_ST.get(e.chat_id)
     if _fx and _fx.get("step") == "wait":
@@ -11694,21 +11774,9 @@ async def on_text(e):
                 else:
                     await safe_edit(status, f"❌ {str(ex)[:120]}")
             return
-    # 🎧 لینک سانکلود (هر جای متن)
-    try:
-        _sc = soundcloud
-        if _sc is not None and _sc.is_sc_url(e.text or ""):
-            _in_sc_room = (flow.get(e.chat_id) or {}).get("kind") == "sc"
-            if feature_enabled("sc") or e.sender_id in ADMIN_IDS:
-                url = _sc.extract_url(e.text or "")
-                status = await e.reply("⏳ اطلاعات آهنگ…")
-                await _sc_fetch_and_card(e.chat_id, url, status=status)
-                return
-            if _in_sc_room:
-                await e.reply("⛔ «🎧 سانکلود» غیرفعال است.")
-                return
-    except Exception as _ex:
-        print("sc hook:", _ex, flush=True)
+    # 🎧 لینک سانکلود — بالاتر (زودهنگام) گرفته می‌شود
+    if await _sc_link_hook(e):
+        return
 
     await e.reply(
         "🤔 متوجه نشدم چی می‌خواهی — یکی از دکمه‌های زیر را بزن:\n\n"
@@ -11724,6 +11792,28 @@ async def on_text(e):
 SC_ST = {}                      # chat → {url, info, ts}
 SC_BUSY = set()                 # چت‌هایی که دانلود در جریان دارند
 SC_MAX_SEC_PER_TRACK = 60 * 45  # سقف ۴۵ دقیقه برای هر آهنگ (ضدِ فایلِ غول)
+
+
+async def _sc_link_hook(e) -> bool:
+    """اگر متن یک لینکِ سانکلود داشت، کارت را می‌فرستد و True برمی‌گرداند."""
+    try:
+        if soundcloud is None or not soundcloud.is_sc_url(getattr(e, "text", "") or ""):
+            return False
+        _in_sc_room = (flow.get(e.chat_id) or {}).get("kind") == "sc"
+        if not (feature_enabled("sc") or getattr(e, "sender_id", None) in ADMIN_IDS):
+            if _in_sc_room:
+                await e.reply("⛔ «🎧 سانکلود» غیرفعال است.")
+            return False
+        url = soundcloud.extract_url(e.text or "")
+        status = await e.reply("⏳ اطلاعات آهنگ…")
+        await _sc_fetch_and_card(e.chat_id, url, status=status)
+    except Exception as _ex:
+        print("sc hook:", _ex, flush=True)
+        try:
+            await e.reply("😖 این لینکِ سانکلود باز نشد — یک بار دیگر بفرست.")
+        except Exception:
+            pass
+    return True
 
 
 def _sc_ready() -> tuple:
@@ -11875,7 +11965,11 @@ async def _sc_run(chat, mode, status=None):
         if big:
             tail += f"\n⚠️ {big} فایل از سقف تلگرام (۴۸ مگ) بزرگ‌تر بود و فرستاده نشد."
         if warned:
-            tail += "\n🚫 یک آهنگ فقط پیش‌نمایش ۳۰ثانیه‌ای داشت و ذخیره نشد."
+            if getattr(soundcloud, "LAST_WARN", "") == "fallback":
+                tail += ("\n🎼 ffmpeg نبود، پس فایل «کیفیت اصلی» فرستاده شد "
+                         "(همان آهنگ است، فقط MP3 نیست).")
+            else:
+                tail += "\n🚫 یک آهنگ فقط پیش‌نمایش ۳۰ثانیه‌ای داشت و ذخیره نشد."
         try:
             await msg.edit(f"✅ {sent} آهنگ از سانکلود فرستاده شد.{tail}")
         except Exception:

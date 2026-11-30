@@ -24,7 +24,8 @@ from pathlib import Path
 
 VERSION = "sc-1.0"
 
-MAX_BYTES = 48 * 1024 * 1024          # سقف ارسال فایل در تلگرام
+MAX_BYTES = 48 * 1024 * 1024
+LAST_WARN = ""            # "fallback" = به‌جای MP3، فایلِ اصلی فرستاده شد          # سقف ارسال فایل در تلگرام
 PLAYLIST_MAX = 5                      # حداکثر آهنگ از هر ست/پلی‌لیست
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/125.0 Safari/537.36")
@@ -51,9 +52,10 @@ def is_set_url(url: str) -> bool:
 
 
 def ytdlp_ready() -> bool:
+    """نه فقط «نصب بودن»، بلکه «کارکردن»: کلاسِ اصلی باید موجود باشد."""
     try:
-        import yt_dlp  # noqa: F401
-        return True
+        import yt_dlp
+        return callable(getattr(yt_dlp, "YoutubeDL", None))
     except Exception:
         return False
 
@@ -219,6 +221,14 @@ def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLA
     import yt_dlp
     if not ytdlp_ready():
         raise RuntimeError("yt-dlp نصب نیست (در requirements هست) — pip install yt-dlp")
+    global LAST_WARN
+    LAST_WARN = ""
+    fell_back = False
+    if str(mode).lower() not in ("mp3", "orig"):
+        mode = "mp3"
+    if mode == "mp3" and not ffmpeg_ready():
+        mode, fell_back = "orig", True     # ffmpeg نیست ⇒ فایلِ اصلی، باز هم قابل استفاده
+    LAST_WARN = "fallback" if fell_back else ""
     prog = progress if progress is not None else {}
     prog.setdefault("stage", "آماده‌سازی")
     prog.setdefault("done", 0)
@@ -272,7 +282,7 @@ def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLA
     if not metas:
         raise RuntimeError("preview")
     prog["stage"] = "آماده"
-    return metas, big, (preview > 0)
+    return metas, big, bool(preview > 0 or fell_back)
 
 
 def _guess_title(p: Path) -> str:
@@ -328,7 +338,13 @@ def classify_error(ex) -> str:
                 "لینک به یک پروفایل/مجموعهٔ خالی اشاره می‌کند.")
     if "yt-dlp" in str(ex):
         return "⚙️ موتور دانلود (yt-dlp) نصب نیست؛ به مدیر بگو requirements را نصب کند."
-    return f"❌ دانلود نشد: {str(ex)[:140]}"
+    if "has no attribute" in s or "no attribute" in s or "modulenotfound" in s:
+        return ("⚙️ موتور دانلود (yt-dlp) روی سرور کامل نصب نشده؛ به مدیر بگو "
+                "`pip install -U yt-dlp` را بزند (یا کیتِ تازه را آپلود کند).\n"
+                "🔍 تشخیصِ دقیق: `/sctest`")
+    return ("😖 این آهنگ دانلود نشد و علتش برای ما قطعی نیست — یک بار دیگر امتحان کن.\n"
+            "اگر باز هم نشد: «کیفیت اصلی» را بزن، یا لینکِ دیگری از همان آهنگ بفرست.\n"
+            "🔍 تشخیصِ دقیق: `/sctest`")
 
 
 # ────────────────────────────────────────────────────── ابزار نمایش
