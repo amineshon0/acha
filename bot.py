@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.51.0"
+BOT_VERSION = "v25.52.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -693,7 +693,10 @@ async def _stale_guard(e):
         if sender_id in ADMIN_IDS:
             return                       # دکمه/پیام مدیر همیشه اجرا می‌شود
         if time.time() - _STARTUP_TS < 20 and sender_id not in ADMIN_IDS:
-            raise events.StopPropagation()
+            # ۲۰ ثانیهٔ اول فقط برای «پیام‌های انباشته» لازم است؛
+            # کلیکِ دکمه کارِ خودِ کاربر است و نباید بی‌صدا رد شود.
+            if getattr(e, "data", None) is None:
+                raise events.StopPropagation()
         m = getattr(e, "message", None)
         d = getattr(m, "date", None) if m is not None else None
         if d is None:
@@ -705,6 +708,14 @@ async def _stale_guard(e):
         # ادمین: پنجره‌ی ۳۰ دقیقه (اگر ربات مدتی خاموش بوده، دستورهایش پس از
         # برگشتن اجرا شوند)؛ بقیه: ۳ دقیقه
         if (now - d).total_seconds() > (1800 if sender_id in ADMIN_IDS else 180):
+            # 🤫 سکوتِ کامل بد بود: کاربر فکر می‌کرد «دکمه کار نمی‌کند».
+            #    حالا فقط به خودِ زنندهٔ دکمه یک پیامِ کوتاه نشان می‌دهیم (بدونِ اسپم).
+            try:
+                if e.data is not None:
+                    await e.answer("⌛ این دکمه قدیمی شده — دوباره از منو بازش کن",
+                                   alert=True)
+            except Exception:
+                pass
             raise events.StopPropagation()
     except events.StopPropagation:
         raise
@@ -11846,10 +11857,20 @@ def _sc_info_text(info: dict) -> str:
     return "\n".join(lines)
 
 
-def _sc_kb():
+def _sc_kb_legacy():
     return [[Button.inline("🎵 MP3 320", b"sc:mp3"),
              Button.inline("🎼 کیفیت اصلی", b"sc:orig")],
             [Button.inline("✖ لغو", b"sc:cancel")]]
+
+
+def _sc_kb(url: str = ""):
+    """دکمه‌های کیفیت — لینک داخلِ خودِ دکمه می‌رود تا بعد از ری‌استارت هم کار کند."""
+    u = (url or "").strip()[:52]                 # سقفِ ۶۴ بایتِ دادهٔ کال‌بک
+    if u and soundcloud is not None and soundcloud.is_sc_url(u):
+        return [[Button.inline("🎵 MP3 320", f"sc:mp3:{u}".encode()),
+                 Button.inline("🎼 کیفیت اصلی", f"sc:orig:{u}".encode())],
+                [Button.inline("✖ لغو", b"sc:cancel")]]
+    return _sc_kb_legacy()
 
 
 async def _sc_fetch_and_card(chat, url, status=None):
@@ -11890,11 +11911,11 @@ async def _sc_fetch_and_card(chat, url, status=None):
     text = _sc_info_text(info)
     if status:
         try:
-            await status.edit(text, buttons=_sc_kb())
+            await status.edit(text, buttons=_sc_kb(url))
             return
         except Exception:
             pass
-    await client.send_message(chat, text, buttons=_sc_kb())
+    await client.send_message(chat, text, buttons=_sc_kb(url))
 
 
 async def _sc_run(chat, mode, status=None):
@@ -12025,20 +12046,51 @@ async def sc_cb(e):
     if e.sender_id not in ADMIN_IDS and not feature_enabled("sc"):
         await e.answer("این قابلیت غیرفعال است.", alert=True)
         return
-    try:
-        await e.answer()
-    except Exception:
-        pass
-    act = e.data.decode().split(":", 1)[1]
+    raw = (e.data or b"").decode("utf-8", "ignore")
+    parts = raw.split(":", 2)
+    act = parts[1] if len(parts) > 1 else ""
+    url = parts[2] if len(parts) > 2 else ""
     chat = e.chat_id
     if act == "cancel":
         SC_ST.pop(chat, None)
+        try:
+            await e.answer("لغو شد")
+        except Exception:
+            pass
         try:
             await e.edit("✖ لغو شد.")
         except Exception:
             await client.send_message(chat, "✖ لغو شد.")
         return
-    await _sc_run(chat, "mp3" if act == "mp3" else "orig", status=e.message)
+    mode = "mp3" if act == "mp3" else "orig"
+    # 👇 بازخوردِ فوری تا کاربر فکر نکند «هیچ کاری نشد»
+    try:
+        await e.answer("شروع شد…" if mode == "orig" else "در حال تبدیل به MP3…")
+    except Exception:
+        pass
+    if not url:                                   # دکمهٔ قدیمی (بدونِ لینک)
+        url = (SC_ST.get(chat) or {}).get("url") or ""
+    if url and soundcloud is not None and soundcloud.is_sc_url(url):
+        SC_ST.setdefault(chat, {})
+        SC_ST[chat].update({"url": url, "ts": time.time()})
+        print("sc_cb", chat, mode, "url-in-button", flush=True)
+    else:
+        print("sc_cb", chat, mode, "NO-URL", flush=True)
+        await client.send_message(
+            chat,
+            "⌛ این دکمه از یک پیامِ قدیمی است (ربات در این فاصله ری‌استارت شد).\n"
+            "لطفاً **لینکِ آهنگ را یک بار دیگر بفرست** تا کارتِ تازه بیاید.",
+            buttons=None)
+        return
+    try:
+        await _sc_run(chat, mode, status=e.message)
+    except Exception as ex:
+        print("sc_cb run:", ex, flush=True)
+        try:
+            await e.answer("خطا — دوباره امتحان کن", alert=True)
+        except Exception:
+            pass
+        await client.send_message(chat, "😖 " + soundcloud.classify_error(ex))
 
 
 def _save_yt_cookies(text: str) -> bool:
