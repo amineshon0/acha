@@ -25,7 +25,7 @@ from pathlib import Path
 VERSION = "sc-1.0"
 
 MAX_BYTES = 48 * 1024 * 1024
-LAST_WARN = ""            # "fallback" = به‌جای MP3، فایلِ اصلی فرستاده شد          # سقف ارسال فایل در تلگرام
+LAST_WARN = ""            # "orig" = به‌جای MP3 فایلِ اصلی · "thumb" = MP3 بدونِ کاور
 PLAYLIST_MAX = 5                      # حداکثر آهنگ از هر ست/پلی‌لیست
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/125.0 Safari/537.36")
@@ -118,7 +118,7 @@ def _opts_min(download=False, outtmpl=None, playlist=False, playlist_max=PLAYLIS
 
 
 def _opts(download=False, outtmpl=None, progress=None, playlist=False,
-          playlist_max=PLAYLIST_MAX, mode="mp3"):
+          playlist_max=PLAYLIST_MAX, mode="mp3", thumb=True):
     opts = {
         "quiet": True,
         "no_warnings": True,
@@ -139,13 +139,16 @@ def _opts(download=False, outtmpl=None, progress=None, playlist=False,
         opts["outtmpl"] = outtmpl or str(TMP_DIR / "sc_%(id)s.%(ext)s")
         if mode == "mp3" and ffmpeg_ready():
             opts["format"] = "bestaudio/best"
-            opts["writethumbnail"] = True
             opts["postprocessors"] = [
                 {"key": "FFmpegExtractAudio", "preferredcodec": "mp3",
                  "preferredquality": "320"},
                 {"key": "FFmpegMetadata"},
-                {"key": "EmbedThumbnail"},
             ]
+            if thumb:
+                # کاور «خوب» است ولی شکننده: اگر آلبوم‌آرت خراب/بزرگ باشد کلِ
+                # تبدیل را می‌اندازد — پس در تلاشِ دوم حذف می‌شود.
+                opts["writethumbnail"] = True
+                opts["postprocessors"].append({"key": "EmbedThumbnail"})
         else:
             # کیفیت اصلی: همان چیزی که سرویس می‌دهد (mp3/opus/m4a) — بدون تبدیل
             opts["format"] = "bestaudio[ext=mp3]/bestaudio/best"
@@ -255,50 +258,11 @@ def _collect_path(info) -> list:
     return out
 
 
-def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLAYLIST_MAX):
-    """دانلود آهنگ/ست. خروجی: ([(path, meta), …], skipped_count, warn)
-
-    mode = "mp3"  → تبدیل به MP3 320k با برچسب و کاور
-    mode = "orig" → همان فایل سرویس، بدون تبدیل
-    """
-    import yt_dlp
-    if not ytdlp_ready():
-        raise RuntimeError("yt-dlp نصب نیست (در requirements هست) — pip install yt-dlp")
-    global LAST_WARN
-    LAST_WARN = ""
-    fell_back = False
-    if str(mode).lower() not in ("mp3", "orig"):
-        mode = "mp3"
-    if mode == "mp3" and not ffmpeg_ready():
-        mode, fell_back = "orig", True     # ffmpeg نیست ⇒ فایلِ اصلی، باز هم قابل استفاده
-    LAST_WARN = "fallback" if fell_back else ""
-    prog = progress if progress is not None else {}
-    prog.setdefault("stage", "آماده‌سازی")
-    prog.setdefault("done", 0)
-    prog.setdefault("total", 0)
-    prog.setdefault("speed", 0)
-    pl = is_set_url(url)
-    prefix = str(TMP_DIR / f"sc_{int(time.time())}_%(id)s.%(ext)s")
-    opts = _opts(download=True, outtmpl=prefix, progress=prog, playlist=pl,
-                 playlist_max=playlist_max, mode=mode)
-    prog["stage"] = "گرفتن اطلاعات"
-    try:
-        with yt_dlp.YoutubeDL(opts) as y:
-            info = y.extract_info(url, download=True)
-    except AttributeError as ex:
-        _remember(ex)
-        prog["stage"] = "تلاشِ دوم (تنظیماتِ ساده)"
-        with yt_dlp.YoutubeDL(_opts_min(download=True, outtmpl=prefix,
-                                        playlist=pl, playlist_max=playlist_max)) as y:
-            info = y.extract_info(url, download=True)
-        fell_back = True                     # فایلِ اصلی، بدونِ تبدیل
-    except Exception as ex:
-        _remember(ex)
-        raise
+def _make_metas(info) -> tuple:
+    """از info خروجیِ yt-dlp، فهرستِ فایل‌های سالم + شمارش‌ها می‌سازد."""
     paths = _collect_path(info)
     if not paths:
         raise RuntimeError(_err_from_info(info))
-
     metas, big, preview = [], 0, 0
     for p in paths:
         pp = Path(p)
@@ -308,13 +272,13 @@ def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLA
             big += 1
             pp.unlink(missing_ok=True)
             continue
-        metas.append({"path": str(pp), "title": _guess_title(pp), "size": pp.stat().st_size})
+        metas.append({"path": str(pp), "title": _guess_title(pp),
+                      "size": pp.stat().st_size})
     if not metas:
         if big:
             raise RuntimeError("فایل از سقف تلگرام بزرگ‌تر است")
         raise RuntimeError("فایلی ساخته نشد")
 
-    # هر فایل → متادیتای درست از خودِ info (ترتیب حفظ می‌شود)
     entries = []
     if isinstance(info, dict) and info.get("entries"):
         entries = [e for e in info["entries"] if isinstance(e, dict)]
@@ -325,7 +289,7 @@ def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLA
         m["title"] = (e.get("title") or m["title"])[:80]
         m["artist"] = (e.get("uploader") or e.get("artist") or "SoundCloud")[:60]
         m["duration"] = int(e.get("duration") or 0)
-        # 🚫 تلهٔ پیش‌نمایش: آهنگِ بلند که ۳۰ثانیه‌ای ذخیره شده
+        # 🚫 تلهٔ پیش‌نمایش: آهنگِ بلند که ۳۰ثانیه ذخیره شده
         if m["duration"] >= 75:
             got = _audio_duration(m["path"])
             if got and got < 45:
@@ -335,8 +299,88 @@ def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLA
     metas = [m for m in metas if not m.get("preview")]
     if not metas:
         raise RuntimeError("preview")
-    prog["stage"] = "آماده"
-    return metas, big, bool(preview > 0 or fell_back)
+    return metas, big, preview
+
+
+def _wipe(prefix_base: str):
+    """فایل‌های نیمه‌کارهٔ یک تلاش را پاک می‌کند."""
+    try:
+        for f in TMP_DIR.glob(prefix_base + "*"):
+            f.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _one_try(url, mode, thumb, progress, playlist_max, pl, yt_dlp):
+    stamp = int(time.time() * 1000)
+    base = f"sc_{stamp}_"
+    prefix = str(TMP_DIR / (base + "%(id)s.%(ext)s"))
+    opts = _opts(download=True, outtmpl=prefix, progress=progress, playlist=pl,
+                 playlist_max=playlist_max, mode=mode, thumb=thumb)
+    try:
+        with yt_dlp.YoutubeDL(opts) as y:
+            info = y.extract_info(url, download=True)
+    except AttributeError:
+        # نسخهٔ yt-dlp با گزینه‌های ما نمی‌سازد ⇒ تلاش با تنظیماتِ حداقلی
+        _wipe(base)
+        with yt_dlp.YoutubeDL(_opts_min(download=True, outtmpl=prefix,
+                                        playlist=pl, playlist_max=playlist_max)) as y:
+            info = y.extract_info(url, download=True)
+        return info, True          # فایلِ اصلی، بدونِ تبدیل
+    try:
+        return info, False
+    finally:
+        pass
+
+
+def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLAYLIST_MAX):
+    """دانلود آهنگ/ست با «زنجیرهٔ تلاش» تا در هر شرایطی فایل برسد.
+
+    خروجی: ([{path,title,artist,size,duration}, …], skipped_big, warn)
+    warn ∈ {False, True, "thumb", "orig"}
+    """
+    import yt_dlp
+    if not ytdlp_ready():
+        raise RuntimeError("yt-dlp نصب نیست (در requirements هست) — pip install yt-dlp")
+    global LAST_WARN
+    LAST_WARN = ""
+    if str(mode).lower() not in ("mp3", "orig"):
+        mode = "mp3"
+    prog = progress if progress is not None else {}
+    for k, v in (("stage", "آماده‌سازی"), ("done", 0), ("total", 0), ("speed", 0)):
+        prog.setdefault(k, v)
+    pl = is_set_url(url)
+
+    # ── نقشهٔ تلاش‌ها
+    plan = []
+    if mode == "mp3" and ffmpeg_ready():
+        plan = [("mp3", True), ("mp3", False), ("orig", False)]
+    elif mode == "mp3":
+        plan = [("orig", False)]                  # ffmpeg نیست
+        LAST_WARN = "orig"
+    else:
+        plan = [("orig", False)]
+
+    wanted = mode
+    last = None
+    for i, (m, thumb) in enumerate(plan):
+        try:
+            prog["stage"] = ("گرفتن اطلاعات" if i == 0 else f"تلاشِ {i + 1}")
+            prog["done"], prog["total"] = 0, 0
+            info, simple = _one_try(url, m, thumb, prog, playlist_max, pl, yt_dlp)
+            metas, big, preview = _make_metas(info)
+            if (simple or m != wanted) and not LAST_WARN:
+                LAST_WARN = "orig"                # فایلِ اصلی به‌جای MP3
+            elif i == 1 and not LAST_WARN:
+                LAST_WARN = "thumb"               # MP3 بدونِ کاور
+            prog["stage"] = "آماده"
+            return metas, big, bool(preview > 0 or LAST_WARN)
+        except Exception as ex:
+            _remember(ex)
+            last = ex
+            prog["stage"] = "تلاشِ بعدی…"
+            continue
+    raise last if last else RuntimeError("nodl")
 
 
 def _guess_title(p: Path) -> str:

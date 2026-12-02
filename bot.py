@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.53.0"
+BOT_VERSION = "v25.55.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -10380,6 +10380,7 @@ async def cmd_sc_test(e):
     if e.sender_id not in ADMIN_IDS:
         await e.reply("ℹ️ این دستور فقط برای مدیر است.")
         return
+    status = await e.reply("🔍 خودآزماییِ سانکلود… (تا ۴۰ ثانیه — یک دانلودِ واقعی هم تست می‌شود)")
     lines = ["🔍 **خودآزماییِ سانکلود**", ""]
     # ۱) ماژول
     lines.append(("✅" if (SC_OK and soundcloud is not None) else "❌") +
@@ -10450,10 +10451,118 @@ async def cmd_sc_test(e):
         lines.append("🐞 آخرین خطای فنی (فقط مدیر):")
         lines.append(f"`{_le.get('type')}: {str(_le.get('text'))[:220]}`")
     lines.append("")
+    if okv:
+        lines.append("")
+        try:
+            t0 = time.time()
+            _m, _b, _w = await asyncio.to_thread(soundcloud.download, probe, "mp3")
+            _dt = time.time() - t0
+            _one = _m[0]
+            _how = {"orig": "فایلِ اصلی (MP3 نشد)",
+                    "thumb": "MP3 بدونِ کاور"}.get(getattr(soundcloud, "LAST_WARN", ""), "MP3 320")
+            lines.append(f"✅ **دانلودِ واقعی** — {soundcloud.fmt_size(_one['size'])} · "
+                         f"{_dt:.1f}ث · {_how}")
+            lines.append("   یعنی کلِ مسیر (دانلود → تبدیل → فایل) سالم است.")
+            soundcloud.cleanup([x["path"] for x in _m])
+        except Exception as ex:
+            lines.append("❌ **دانلودِ واقعی** — " + soundcloud.classify_error(ex))
+            try:
+                _e = dict(soundcloud.LAST_ERROR or {})
+                if _e.get("text"):
+                    lines.append(f"`{_e.get('type')}: {str(_e.get('text'))[:220]}`")
+            except Exception:
+                pass
+            lines.append("   ↑ همین خطا برای آهنگِ تو هم هست؛ همین را برایم بفرست.")
+    lines.append("")
     lines.append("📌 اگر همه ✅ بود ولی آهنگِ خودت دانلود نشد، همان لینک را دوباره بفرست؛ "
                  "اگر باز نشد، پیامِ ربات را برایم بفرست (چه نوشت؟).")
     lines.append("⚠️ یادت باشد بعد از آپلودِ کدِ تازه، یک بار Re-run بزنی؛ وگرنه ربات همان کدِ قدیم را دارد.")
-    await e.reply("\n".join(lines))
+    _out = "\n".join(lines)
+    try:
+        await status.edit(_out)
+    except Exception:
+        await e.reply(_out)
+
+
+def _win_left() -> int:
+    try:
+        return max(0, int(RUN_LIMIT_S - (time.time() - PROCESS_START)))
+    except Exception:
+        return 0
+
+
+def _gh_queued_count() -> tuple:
+    """(تعدادِ اجراهای در صف/در حال اجرا، متنِ خطا) — با GH_PAT."""
+    try:
+        _up_sync_env()
+        if not UP_TOKEN or not UP_REPO:
+            return (-1, "توکن/ریپو نیست")
+        code, js = _gh_get(f"/repos/{UP_REPO}/actions/workflows/{UP_WORKFLOW}/runs"
+                           "?per_page=10", UP_TOKEN)
+        if code != 200:
+            return (-1, f"HTTP {code}")
+        runs = js.get("workflow_runs") or []
+        n = sum(1 for r in runs if r.get("status") in
+                ("queued", "in_progress", "requested", "waiting", "pending"))
+        return (n, "")
+    except Exception as ex:
+        return (-1, type(ex).__name__)
+
+
+@client.on(events.NewMessage(pattern=r"^/window$"))
+async def cmd_window(e):
+    """⏳ وضعیتِ پنجرهٔ ۶ ساعته — چرا ربات خوابید؟"""
+    if e.sender_id not in ADMIN_IDS:
+        return
+    el = int(time.time() - PROCESS_START) if "PROCESS_START" in globals() else 0
+    left = _win_left()
+    n, err = _gh_queued_count()
+    lines = ["⏳ **وضعیتِ پنجرهٔ اجرا**", ""]
+    lines.append(f"🟢 شروعِ این اجرا: {el // 60} دقیقه پیش")
+    lines.append(f"⏲ باقی‌مانده تا پایانِ خودکار: ~{left // 60} دقیقه")
+    lines.append(f"🔗 منبعِ روشن‌شدن: `{RUN_TRIGGER or 'نامعلوم'}`")
+    lines.append("")
+    if n > 1:
+        lines.append(f"✅ صفِ اجرا: {n} اجرا در صف/در حالِ اجرا — جانشین آماده است")
+    elif n == 1:
+        lines.append("⚠️ صفِ اجرا: فقط همین اجرا — **جانشینی در صف نیست!**")
+        lines.append("   ⇒ در تب Actions یک بار **Run workflow** بزن تا زنجیره ادامه پیدا کند.")
+    elif n == 0:
+        lines.append("❌ صفِ اجرا: هیچ اجرایی در صف نیست — ربات بعد از این پنجره می‌خوابد.")
+        lines.append("   ⇒ همین حالا `/rerun` را بزن.")
+    else:
+        lines.append(f"⚪️ وضعیتِ صف خوانده نشد ({err})")
+    lines.append("")
+    lines.append("ℹ️ هر اجرا حداکثر ۶ ساعت است. اگر «زنجیرهٔ اجرای بعدی» در workflow باشد، "
+                 "خودِ ربات اجرای بعدی را صف می‌کند؛ بدونِ آن فقط cron می‌ماند که گیت‌هاب "
+                 "بعد از ۶۰ روز بی‌فعالیتی خاموشش می‌کند.")
+    try:
+        await e.reply("\n".join(lines))
+    except Exception:
+        pass
+
+
+@client.on(events.NewMessage(pattern=r"^/rerun$"))
+async def cmd_rerun(e):
+    """♻️ صف‌کردنِ اجرای بعدی (دستی) — برای وقتی زنجیره پاره شده."""
+    if e.sender_id not in ADMIN_IDS:
+        return
+    _up_sync_env()
+    if not UP_TOKEN or not UP_REPO:
+        await e.reply("⛔ توکن/ریپو نیست — `GH_PAT` و `GH_REPO` را چک کن.")
+        return
+    code, js = _up_http("POST",
+                        f"/repos/{UP_REPO}/actions/workflows/{UP_WORKFLOW}/dispatches",
+                        {"ref": UP_BRANCH}, timeout=30)
+    if code in (201, 204):
+        await e.reply("✅ اجرای بعدی صف شد. چند ثانیه بعد در تب Actions می‌بینی‌اش "
+                      "(نشان: «Chain next run»).\n"
+                      "ℹ️ اجرای فعلی تا پایانِ پنجره ادامه می‌دهد؛ اجرای تازه پشتش شروع می‌شود.")
+    else:
+        await e.reply(f"❌ صف نشد (HTTP {code}).\n"
+                      "اگر ۴۰۳ بود: `GH_PAT` منقضی شده یا دسترسیِ `Actions: write` ندارد.\n"
+                      "اگر ۴۰۴ بود: نامِ workflow یا شاخه اشتباه است "
+                      f"(`{UP_WORKFLOW}` روی `{UP_BRANCH}`).")
 
 
 @client.on(events.NewMessage(pattern=r"^/fixusers$"))
@@ -11813,6 +11922,21 @@ SC_BUSY = set()                 # چت‌هایی که دانلود در جری�
 SC_MAX_SEC_PER_TRACK = 60 * 45  # سقف ۴۵ دقیقه برای هر آهنگ (ضدِ فایلِ غول)
 
 
+def _sc_err_text(chat, ex) -> str:
+    """متنِ خطای فارسی؛ ایموجیِ تکراری نمی‌گذارد و برای مدیر یک سطرِ فنی می‌دهد."""
+    body = soundcloud.classify_error(ex).strip()
+    _heads = ("😖", "❌", "⚙️", "🔒", "📡", "❓", "🌍", "📦", "🎧", "🎼", "🚫")
+    txt = body if body.startswith(_heads) else "😖 " + body
+    try:
+        if int(getattr(chat, "id", chat) or 0) in ADMIN_IDS:
+            le = dict(getattr(soundcloud, "LAST_ERROR", {}) or {})
+            if le.get("text"):
+                txt += f"\n\n🐞 `{le.get('type')}: {str(le.get('text'))[:140]}`"
+    except Exception:
+        pass
+    return txt
+
+
 async def _sc_link_hook(e) -> bool:
     """اگر متن یک لینکِ سانکلود داشت، کارت را می‌فرستد و True برمی‌گرداند."""
     try:
@@ -11993,12 +12117,14 @@ async def _sc_run(chat, mode, status=None):
         tail = ""
         if big:
             tail += f"\n⚠️ {big} فایل از سقف تلگرام (۴۸ مگ) بزرگ‌تر بود و فرستاده نشد."
-        if warned:
-            if getattr(soundcloud, "LAST_WARN", "") == "fallback":
-                tail += ("\n🎼 ffmpeg نبود، پس فایل «کیفیت اصلی» فرستاده شد "
-                         "(همان آهنگ است، فقط MP3 نیست).")
-            else:
-                tail += "\n🚫 یک آهنگ فقط پیش‌نمایش ۳۰ثانیه‌ای داشت و ذخیره نشد."
+        _w = getattr(soundcloud, "LAST_WARN", "") or ""
+        if _w == "orig":
+            tail += ("\n🎼 تبدیل به MP3 ممکن نشد (یا ffmpeg نبود)، پس فایلِ «کیفیت "
+                     "اصلی» فرستاده شد — همان آهنگ است، فقط MP3 نیست.")
+        elif _w == "thumb":
+            tail += "\n🖼 MP3 ساخته شد، فقط کاورِ آلبوم نچسبید (بقیه‌اش سالم است)."
+        elif warned:
+            tail += "\n🚫 یک آهنگ فقط پیش‌نمایش ۳۰ثانیه‌ای داشت و ذخیره نشد."
         try:
             await msg.edit(f"✅ {sent} آهنگ از سانکلود فرستاده شد.{tail}")
         except Exception:
@@ -12006,9 +12132,9 @@ async def _sc_run(chat, mode, status=None):
                 await client.send_message(chat, f"✅ {sent} آهنگ فرستاده شد.{tail}")
     except Exception as ex:
         try:
-            await msg.edit("😖 " + soundcloud.classify_error(ex))
+            await msg.edit(_sc_err_text(chat, ex))
         except Exception:
-            await client.send_message(chat, "😖 " + soundcloud.classify_error(ex))
+            await client.send_message(chat, _sc_err_text(chat, ex))
     finally:
         SC_BUSY.discard(chat)
 
@@ -30171,6 +30297,14 @@ async def _deadline_watch():
                     persist._flush("deadline")
                 except Exception:
                     pass
+                # 🔗 پشت‌بانیِ زنجیره: حتی اگر مرحلهٔ workflow عوض نشده باشد،
+                #    خودِ ربات ۵ دقیقه قبل از پایان، اجرای بعدی را صف می‌کند.
+                try:
+                    _okc, _note = _up_restart(dispatch=True)
+                    log.info("🔗 chain at deadline: %s", _note)
+                    print(f"[chain] {_note}", flush=True)
+                except Exception as _e:
+                    print("[chain] failed:", str(_e)[:120], flush=True)
                 try:
                     for aid in ADMIN_IDS:
                         await client.send_message(
