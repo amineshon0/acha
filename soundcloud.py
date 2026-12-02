@@ -430,6 +430,23 @@ def _err_from_info(info) -> str:
 
 
 # ────────────────────────────────────────────────────── خطاها به فارسی
+def reencode_smaller(path, bitrate: str = "128k") -> str:
+    """نسخهٔ سبک‌ترِ یک فایلِ صوتی (برای وقتی ارسالِ فایلِ بزرگ به تلگرام رد می‌شود)."""
+    try:
+        src = Path(path)
+        if not src.exists() or not ffmpeg_ready():
+            return ""
+        out = src.with_name(src.stem + "_small.mp3")
+        subprocess.run(["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", str(src), "-vn", "-b:a", bitrate, str(out)],
+                       capture_output=True, timeout=600)
+        if out.exists() and out.stat().st_size > 0:
+            return str(out)
+    except Exception as ex:
+        _remember(ex)
+    return ""
+
+
 def classify_error(ex) -> str:
     """هر خطای yt-dlp/شبکه → یک جملهٔ فارسی که بگوید چه شد و چه کار کند."""
     s = str(ex or "").lower()

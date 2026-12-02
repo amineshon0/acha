@@ -654,42 +654,62 @@ def world_time(city="کاشان"):
 
 # ─── والپیپر و عکس ───
 
+LAST_WALL_RANDOM = False
+
+
 def wall(query="nature"):
-    """والپیپر با موضوع — wallhaven → loremflickr → picsum (سه لایه)"""
+    """والپیپر با موضوع — چهار لایه، با ترجمهٔ خودکارِ عبارتِ فارسی.
+
+    ۱) wallhaven (HD) ۲) جستجوی واقعیِ عکس (Bing/Openverse/Wikimedia — فارسی را می‌فهمد)
+    ۳) loremflickr ۴) picsum (تصادفی؛ LAST_WALL_RANDOM=True می‌شود تا ربات بگوید)
+    """
+    global LAST_WALL_RANDOM
     import random as _rnd
+    LAST_WALL_RANDOM = False
     q_raw = (query or "nature").strip()[:40] or "nature"
-    q = urllib.parse.quote(q_raw)
-    # لایه ۱: wallhaven (کیفیت HD)
+    q_en = to_english(q_raw)
+    q_ascii = re.sub(r"[^\x00-\x7F]", "", q_en or "").strip()
+
+    def _save(data):
+        p_ = tempfile.mktemp(prefix="wall_", dir="/tmp") + ".jpg"
+        open(p_, "wb").write(data)
+        return p_
+
+    # لایه ۱: wallhaven (فقط انگلیسی)
+    if q_ascii:
+        try:
+            url = (f"https://wallhaven.cc/api/v1/search?q={urllib.parse.quote(q_ascii)}"
+                   f"&categories=100&purity=100&sorting=random&atleast=1600x900")
+            d = json.loads(_get(url, timeout=20).decode("utf-8", "ignore"))
+            items = d.get("data") or []
+            if items:
+                img = _get(_rnd.choice(items[:10])["path"], timeout=45)
+                if len(img) > 20000:
+                    return _save(img)
+        except Exception:
+            pass
+    # لایه ۲: جستجوی واقعیِ عکس با همان عبارت (فارسی هم کار می‌کند)
     try:
-        url = (f"https://wallhaven.cc/api/v1/search?q={q}&categories=100&purity=100"
-               f"&sorting=random&atleast=1600x900")
-        d = json.loads(_get(url, timeout=20).decode("utf-8", "ignore"))
-        items = d.get("data") or []
-        if items:
-            pick = _rnd.choice(items[:10])
-            img = _get(pick["path"], timeout=45)
-            if len(img) > 20000:
-                p = tempfile.mktemp(prefix="wall_", dir="/tmp") + ".jpg"
-                open(p, "wb").write(img)
-                return p
+        got, _nc = fetch_images(q_raw, n=1, page=1, min_w=1000)
+        if got:
+            return got[0]["path"]
     except Exception:
         pass
-    # لایه ۲: loremflickr (عکس با موضوع)
-    try:
-        img = _get(f"https://loremflickr.com/1600/900/{q}", timeout=30)
-        if len(img) > 15000:
-            p = tempfile.mktemp(prefix="wall_", dir="/tmp") + ".jpg"
-            open(p, "wb").write(img)
-            return p
-    except Exception:
-        pass
-    # لایه ۳: picsum (عکس تصادفی — موضوع نادیده)
+    # لایه ۳: loremflickr
+    if q_ascii:
+        try:
+            img = _get(f"https://loremflickr.com/1600/900/{urllib.parse.quote(q_ascii)}",
+                       timeout=30)
+            if len(img) > 15000:
+                return _save(img)
+        except Exception:
+            pass
+    # لایه ۴: تصادفی
     img = _get("https://picsum.photos/1600/900.jpg", timeout=25)
     if len(img) < 10000:
         raise RuntimeError("هیچ منبع والپیپر جواب نداد — بعداً دوباره")
-    p = tempfile.mktemp(prefix="wall_", dir="/tmp") + ".jpg"
-    open(p, "wb").write(img)
-    return p
+    LAST_WALL_RANDOM = True
+    return _save(img)
 
 
 def random_img():
@@ -698,6 +718,276 @@ def random_img():
     p = tempfile.mktemp(prefix="pic_", dir="/tmp") + ".jpg"
     open(p, "wb").write(img)
     return p
+
+
+_TR_CACHE = {}
+
+# دیکشنریِ آفلاینِ پرکاربردها (وقتی مترجمِ آنلاین جواب نمی‌دهد)
+_FA_EN = {
+    "ماشین": "car", "خودرو": "car", "ماشین مسابقه": "race car", "موتور": "motorcycle",
+    "ماهی": "fish", "آکواریوم": "aquarium", "قطره آب": "water drop", "آب": "water",
+    "گربه": "cat", "سگ": "dog", "اسب": "horse", "پرنده": "bird", "شیر": "lion",
+    "پلنگ": "leopard", "گرگ": "wolf", "روباه": "fox", "خرس": "bear",
+    "پروانه": "butterfly", "گل": "flower", "گل رز": "rose", "درخت": "tree",
+    "جنگل": "forest", "کوه": "mountain", "دریا": "sea", "ساحل": "beach",
+    "بیابان": "desert", "آسمان": "sky", "ابر": "cloud", "باران": "rain",
+    "برف": "snow", "غروب": "sunset", "طلوع": "sunrise", "شب": "night",
+    "ستاره": "stars", "ماه": "moon", "خورشید": "sun", "آتش": "fire",
+    "شمع": "candle", "چراغ": "lamp", "دختر": "girl", "پسر": "boy", "زن": "woman",
+    "مرد": "man", "کودک": "child", "عاشقانه": "romantic love", "قلب": "heart",
+    "دست": "hand", "چهره": "face", "شهر": "city", "خیابان": "street",
+    "خانه": "house", "پنجره": "window", "قهوه": "coffee", "چای": "tea",
+    "کتاب": "book", "موسیقی": "music", "ورزش": "sport", "فوتبال": "football",
+    "دوچرخه": "bicycle", "هواپیما": "airplane", "کشتی": "ship", "قطار": "train",
+    "نقاشی": "painting", "انیمه": "anime", "والپیپر": "wallpaper",
+    "تاریک": "dark", "طبیعت": "nature", "فضا": "space", "کهکشان": "galaxy",
+    "زمین": "earth", "ماشین‌های": "cars", "ماهیگیری": "fishing",
+    "سیاه": "black", "سفید": "white", "قرمز": "red", "آبی": "blue", "سبز": "green",
+    "زرد": "yellow", "صورتی": "pink", "بنفش": "purple", "طلایی": "golden",
+    "گربه سیاه": "black cat", "سگ سیاه": "black dog", "آسمان شب": "night sky",
+    "دریای آرام": "calm sea", "باران شب": "rainy night", "گل‌های رز": "roses",
+}
+
+
+def has_fa(text) -> bool:
+    """آیا در متن حرفِ فارسی/عربی هست؟"""
+    return bool(re.search(r"[\u0600-\u06FF]", text or ""))
+
+
+def _dict_translate(t):
+    """ترجمهٔ واژه‌به‌واژه با دیکشنریِ آفلاین."""
+    t = (t or "").replace("\u200c", " ").strip()
+    if t in _FA_EN:
+        return _FA_EN[t]
+    out = [w for w in (_FA_EN.get(x.strip(".,،!؟?")) for x in t.split()) if w]
+    return " ".join(out)
+
+
+def to_english(text):
+    """عبارتِ فارسی را برای جستجو به انگلیسی برمی‌گرداند — رایگان، بدونِ کلید.
+
+    ترتیب: مترجمِ آنلاین (clients5) → گوگلِ کلاسیک → دیکشنریِ آفلاین → اصلِ عبارت.
+    """
+    t = (text or "").strip()
+    if not t or not has_fa(t):
+        return t
+    key = t.lower()[:90]
+    if key in _TR_CACHE:
+        return _TR_CACHE[key]
+    out = ""
+    q = urllib.parse.quote(t[:200])
+    for _try in range(2):
+        try:
+            d = json.loads(_get("https://clients5.google.com/translate_a/t"
+                                f"?client=dict-chrome-ex&sl=auto&tl=en&q={q}",
+                                timeout=10, headers=UA).decode("utf-8", "ignore"))
+            if isinstance(d, list) and d:
+                if isinstance(d[0], list):
+                    # قالبِ clients5: [["the car","fa"], ["…","fa"]]
+                    out = " ".join(str(x[0]) for x in d if isinstance(x, list) and x)
+                elif isinstance(d[0], str):
+                    out = " ".join(str(x) for x in d if isinstance(x, str))
+            elif isinstance(d, dict):
+                out = " ".join(str((x or {}).get("trans") or "")
+                               for x in (d.get("sentences") or []))
+            if out:
+                break
+        except Exception:
+            time.sleep(0.5)
+    if not out:
+        try:
+            d = json.loads(_get("https://translate.googleapis.com/translate_a/single"
+                                f"?client=gtx&sl=auto&tl=en&dt=t&q={q}",
+                                timeout=10).decode("utf-8", "ignore"))
+            out = "".join(x[0] for x in (d[0] or []) if x and x[0])
+        except Exception:
+            pass
+    out = re.sub(r"\s+", " ", str(out)).strip().strip('"').strip("'")
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9 \-',.&()]{0,79}", out or "") or \
+            re.search(r"\.(svg|png|jpg|jpeg|gif|webp)$", out or "", re.I):
+        out = ""
+    if not out:
+        out = _dict_translate(t) or t
+    _TR_CACHE[key] = out
+    return out
+
+
+# ─── جستجوی عکس با عبارت (رایگان، بدون کلید) ───
+
+_PICF_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                         "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9,fa;q=0.8"}
+
+
+def _pic_sources_bing(q, page=1, n=35):
+    """Bing Images (endpointِ async) — بهترین پوشش، فارسی را هم می‌فهمد."""
+    out = []
+    first = 1 + max(0, (int(page) - 1)) * n
+    url = ("https://www.bing.com/images/async?q=" + urllib.parse.quote(q) +
+           f"&first={first}&count={n}&adlt=off&mmasync=1")
+    raw = _get(url, timeout=25, headers={"Referer": "https://www.bing.com/images/search"})
+    html = raw.decode("utf-8", "ignore")
+    murls = re.findall(r'murl(?:&quot;|")\s*:\s*(?:&quot;|")(.+?)(?:&quot;|")', html)
+    purls = re.findall(r'purl(?:&quot;|")\s*:\s*(?:&quot;|")(.+?)(?:&quot;|")', html)
+    purls += [""] * (len(murls) - len(purls))
+    for u, p_ in zip(murls, purls):
+        u = _html_unesc(u)
+        if u.startswith("http"):
+            out.append({"url": u, "page": _html_unesc(p_), "src": "Bing"})
+    return out
+
+
+def _pic_sources_openverse(q, page=1, n=20):
+    """Openverse (CC) — بدونِ کلید."""
+    url = ("https://api.openverse.org/v1/images/?q=" + urllib.parse.quote(q) +
+           f"&page_size={min(n, 20)}&page={max(1, int(page))}")
+    d = json.loads(_get(url, timeout=25, headers={"Accept": "application/json"})
+                   .decode("utf-8", "ignore"))
+    out = []
+    for r in (d.get("results") or []):
+        u = r.get("url") or ""
+        if u.startswith("http"):
+            out.append({"url": u, "page": r.get("foreign_landing_url") or "", "src": "Openverse"})
+    return out
+
+
+def _pic_sources_wiki(q, page=1, n=10):
+    """ویکی‌مدیا کامانز — عکسِ دانشنامه‌ای، مجوزِ آزاد."""
+    off = max(0, int(page) - 1) * n
+    url = ("https://commons.wikimedia.org/w/api.php?action=query&format=json"
+           "&generator=search&gsrsearch=" + urllib.parse.quote(q) +
+           f"&gsrnamespace=6&gsrlimit={n}&gsroffset={off}"
+           "&prop=imageinfo&iiprop=url|mime&iiurlwidth=1280")
+    raw = _get(url, timeout=25,
+               headers={"User-Agent": "AcharBot/1.0 (telegram-bot; free image search)"})
+    d = json.loads(raw.decode("utf-8", "ignore"))
+    pages = (d.get("query") or {}).get("pages") or {}
+    out = []
+    for p_ in pages.values():
+        ii = (p_.get("imageinfo") or [{}])[0]
+        u = ii.get("thumburl") or ii.get("url") or ""
+        if u.startswith("http") and (ii.get("mime") or "image/jpeg").startswith("image/"):
+            out.append({"url": u, "page": ii.get("descriptionurl") or "", "src": "Wikimedia"})
+    return out
+
+
+def _html_unesc(t):
+    try:
+        import html as _h
+        return _h.unescape(t).replace("\\/", "/")
+    except Exception:
+        return t.replace("\\/", "/")
+
+
+def image_search(query, page=1, limit=30):
+    """جستجوی عکس با یک عبارت — Bing ← Openverse ← Wikimedia (بدونِ کلید، رایگان)."""
+    q0 = (query or "").strip()[:120]
+    if not q0:
+        return []
+    q = to_english(q0)          # 🔑 جستجو با کلیدواژهٔ انگلیسی (نتیجه به‌مراتب بهتر)
+    found, seen = [], set()
+
+    def _take(fn):
+        try:
+            for it in fn(q, page):
+                u = (it.get("url") or "").strip()
+                k = u.split("?")[0].lower()
+                if not u.startswith("http") or k in seen:
+                    continue
+                if re.search(r"\.(svg|gif)(\?|$)", u, re.I):
+                    continue
+                seen.add(k)
+                found.append(it)
+        except Exception:
+            pass
+
+    _take(_pic_sources_bing)
+    if len(found) < limit:
+        _take(_pic_sources_openverse)
+    if len(found) < 8:
+        _take(_pic_sources_wiki)
+    return found[:limit]
+
+
+_FAST_HOSTS = ("images.pexels.com", "upload.wikimedia.org", "thumb.wikimedia.org",
+               "live.staticflickr.com", "images.unsplash.com", "cdn.pixabay.com",
+               "img.freepik.com", "media.gettyimages.com", "i.imgur.com",
+               "ichef.bbci.co.uk", "static.wixstatic.com", "files.unsplash.com",
+               "encrypted-tbn0.gstatic.com", "m.media-amazon.com", "cdn.pixabay.com")
+
+
+def _safe_url(u):
+    """آدرس‌های دارای حروفِ فارسی/غیرِ‌ASCII را درصدی می‌کند (وگرنه urllib خطا می‌دهد)."""
+    try:
+        return urllib.parse.quote(u, safe=":/?#[]@!$&'()*+,;=%~")
+    except Exception:
+        return u
+
+
+def _try_pic(cand, min_w, max_bytes):
+    """یک نامزد را دانلود و اعتبارسنجی می‌کند؛ dict یا None."""
+    from PIL import Image
+    try:
+        data = _get(_safe_url(cand["url"]), timeout=8,
+                    headers={"Referer": cand.get("page") or "https://www.bing.com/",
+                             "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"})
+    except Exception:
+        return None
+    if len(data) < 12000 or len(data) > max_bytes:
+        return None
+    raw = tempfile.mktemp(prefix="picf_raw_", dir="/tmp")
+    try:
+        Path(raw).write_bytes(data)
+        im = Image.open(raw)
+        if im.width < min_w or im.height < 200:
+            return None
+        w, h = im.size
+        p_ = tempfile.mktemp(prefix="picf_", dir="/tmp") + ".jpg"
+        if im.format == "JPEG":
+            os.replace(raw, p_)
+        else:
+            im.convert("RGB").save(p_, "JPEG", quality=90)
+        return {"path": p_, "src": cand.get("src") or "", "page": cand.get("page") or "",
+                "url": cand.get("url") or "", "w": w, "h": h, "size": os.path.getsize(p_)}
+    except Exception:
+        return None
+    finally:
+        Path(raw).unlink(missing_ok=True)
+
+
+def fetch_images(query, n=4, page=1, min_w=320, max_bytes=8 * 1024 * 1024):
+    """دانلودِ n عکسِ سالم و مرتبط — موازی و با اولویتِ میزبان‌های سریع.
+
+    برمی‌گرداند: (لیستِ عکس‌ها، تعدادِ نامزدهای پیداشده)
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    cands = image_search(query, page=page, limit=40)
+    if not cands:
+        return [], 0
+    fast = [c for c in cands if any(hh in (c.get("url") or "") for hh in _FAST_HOSTS)]
+    rest = [c for c in cands if c not in fast]
+    ordered = (fast + rest)[:22]
+    got = []
+    for _i, _c in enumerate(ordered):
+        _c["_i"] = _i
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        futs = {ex.submit(_try_pic, c, min_w, max_bytes): c for c in ordered}
+        try:
+            for f in as_completed(futs, timeout=35):
+                try:
+                    r = f.result()
+                except Exception:
+                    r = None
+                if r:
+                    got.append(r)
+                if len(got) >= n:
+                    break
+        except Exception:
+            pass
+    # ترتیب را بر اساسِ اولویتِ منبع برگردان
+    _pos = {c["url"]: c["_i"] for c in ordered}
+    got.sort(key=lambda x: _pos.get(x["url"], 99))
+    return got[:n], len(cands)
 
 
 # ─── لوگو ───

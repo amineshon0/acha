@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.57.0"
+BOT_VERSION = "v25.61.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -4697,7 +4697,7 @@ MAGENT_HELP = (
     "• /welcome — خوش‌آمدگویی خودکار گروه\n\n"
     "⏰ زمان‌بندی | 👩‍💼 منشی | ⏳ شمارش معکوس | 🌐 سرچ اینترنت\n"
     "🧰 بیشتر: /dict /calc /paste /gps /id /note /dice /sd /poto /mediainfo /thumb /carbon /hash\n"
-    "🎨 سوم: /time /wall /img /logo /quote /fry /glitch /collage /poll /create /rename\n"
+    "🎨 سوم: /time /wall /picf /img /logo /quote /fry /glitch /collage /poll /create /rename\n"
     "🛡 گروه: /invite /ban /unban /mute /unmute /pin /promote /demote /archive /md /mention /broadcast\n"
     "🎮 سرگرمی: /fun /coin /roll /8ball /joke /fact /love /hack /spam /stickify /kang /warn /lock /button\n"
     "🛠 پرو: /shot سایت /repo یوزر/ریپو /upload /transfer @کانال /py کد /figlet /setkey /reddit /np /nsfw\n"
@@ -6922,7 +6922,7 @@ _UB_CMDS = ("/purge", "/whois", "/stats", "/afk", "/filter", "/welcome",
             "/ocr", "/rmbg", "/meme",
             "/dict", "/carbon", "/paste", "/gps", "/calc", "/hash", "/id",
             "/mediainfo", "/thumb", "/poto", "/sd", "/dice", "/note", "/notes",
-            "/time", "/wall", "/img", "/logo", "/quote", "/fry", "/glitch",
+            "/time", "/wall", "/picf", "/img", "/logo", "/quote", "/fry", "/glitch",
             "/collage", "/poll", "/create", "/rename", "/archive", "/unarchive",
             "/invite", "/ban", "/unban", "/mute", "/unmute", "/pin",
             "/promote", "/demote", "/md", "/mention", "/broadcast",
@@ -9480,6 +9480,152 @@ async def cmd_time(e):
         await e.reply(f"❌ {str(ex)[:120]}")
 
 
+PICF_ST = {}          # chat → {q, page, srcs}
+
+
+def _picf_kb(has_more=True):
+    rows = []
+    if has_more:
+        rows.append([Button.inline("🔄 ۴ عکسِ دیگر", b"picf:more")])
+    rows.append([Button.inline("🔗 منبع‌ها", b"picf:src"),
+                 Button.inline("✖️ بستن", b"picf:close")])
+    return rows
+
+
+async def _picf_run(chat, q, page=1, n=4, status=None):
+    """جستجوی عکس + ارسالِ آلبوم + دکمه‌های بیشتر/منبع"""
+    import tools as _tl
+    q = (q or "").strip()[:120]
+    if not q:
+        raise RuntimeError("عبارتِ جستجو خالی است")
+    q_en = await asyncio.to_thread(_tl.to_english, q)
+    got, nc = await asyncio.to_thread(_tl.fetch_images, q, n, page)
+    if not got:
+        PICF_ST[chat] = {"q": q, "page": 1, "srcs": []}
+        txt = (f"❌ برای «{q}» عکسِ مرتبطی پیدا نشد.\n"
+               "• عبارت را کوتاه‌تر یا انگلیسی امتحان کن\n"
+               "• یا با «🎨 تصویر با AI» خودت بسازش")
+        if status:
+            try:
+                await status.edit(txt, buttons=[[Button.inline("🔁 دوباره", b"picf:more")]])
+                return
+            except Exception:
+                pass
+        await client.send_message(chat, txt)
+        return
+    # نامِ فایلِ خوانا (car_1.jpg) تا آلبومِ تلگرام و پیش‌نمایش بی‌ریخت نباشد
+    _slug = "".join(ch for ch in (q_en or q).lower() if ch.isalnum() or ch in " -_")
+    _slug = ("_".join(_slug.split()) or "pic")[:24]
+    for _i, _g in enumerate(got, 1):
+        try:
+            _new = f"/tmp/{_slug}_{_i}.jpg"
+            os.replace(_g["path"], _new)
+            _g["path"] = _new
+        except Exception:
+            pass
+    files = [g["path"] for g in got]
+    from collections import Counter
+    cnt = Counter(g["src"] for g in got)
+    src_line = " · ".join(f"{k} {v}" for k, v in cnt.items() if k) or "—"
+    cap = f"🖼 «{q}» · {len(got)} عکس · {src_line}"
+    try:
+        if len(files) > 1:
+            await client.send_file(chat, files, caption=cap)
+        else:
+            await client.send_file(chat, files[0], caption=cap)
+    finally:
+        for f_ in files:
+            try:
+                Path(f_).unlink(missing_ok=True)
+            except Exception:
+                pass
+    PICF_ST[chat] = {"q": q, "page": page,
+                     "srcs": [{"page": g.get("page"), "src": g.get("src"),
+                               "url": g.get("url")} for g in got]}
+    info = (f"🔍 «{q}»" + (f" → {q_en}" if q_en and q_en != q else "") +
+            f" — صفحهٔ {page}\n"
+            f"🖼 {len(got)} عکس از {nc} نتیجهٔ پیداشده ({src_line})\n"
+            "👇 برای عکس‌های بیشتر یا دیدنِ منبع، دکمه را بزن")
+    if status:
+        try:
+            await status.edit(info, buttons=_picf_kb())
+            return
+        except Exception:
+            pass
+    await client.send_message(chat, info, buttons=_picf_kb())
+
+
+@client.on(events.NewMessage(pattern=r"^/picf(?:\s+(.+))?$"))
+async def cmd_picf(e):
+    """🖼 /picf عبارت — جستجوی عکس با عبارت (Bing ← Openverse ← Wikimedia، رایگان)"""
+    if not e.is_private:
+        return
+    await note_user(e)
+    if not is_allowed_feat(e.chat_id, "ai"):
+        await e.reply(_need_sub_reply(e.chat_id))
+        return
+    q = (e.pattern_match.group(1) or "").strip()
+    if not q:
+        await e.reply("🖼 عبارت را هم بنویس؛ مثلاً:\n`/picf قطره آب`\n"
+                      "`/picf dark anime wallpaper`\n`/picf گربه`")
+        return
+    st = await e.reply(f"🔍 دنبالِ عکسِ «{q}»…")
+    try:
+        await _picf_run(e.chat_id, q, 1, 4, status=st)
+    except Exception as ex:
+        try:
+            await st.edit(f"❌ جستجوی عکس نشد: {str(ex)[:120]}")
+        except Exception:
+            await e.reply(f"❌ جستجوی عکس نشد: {str(ex)[:120]}")
+
+
+@client.on(events.CallbackQuery(pattern=r"^picf:"))
+async def picf_cb(e):
+    act = (e.data or b"").decode().split(":")[1] if b":" in (e.data or b"") else ""
+    chat = e.chat_id
+    st = PICF_ST.get(chat) or {}
+    if act == "more":
+        q = st.get("q") or ""
+        if not q:
+            await e.answer("عبارت را یک بار دیگر بفرست", alert=True)
+            return
+        nxt = int(st.get("page") or 1) + 1
+        await e.answer("۴ عکسِ تازه…")
+        try:
+            await _picf_run(chat, q, nxt, 4, status=e.message)
+        except Exception as ex:
+            try:
+                await e.message.edit(f"❌ {str(ex)[:120]}")
+            except Exception:
+                pass
+        return
+    if act == "src":
+        srcs = st.get("srcs") or []
+        if not srcs:
+            await e.answer("چیزی ثبت نشده", alert=True)
+            return
+        lines = [f"🔗 منبعِ عکس‌های «{st.get('q') or ''}»:", ""]
+        for i, x in enumerate(srcs, 1):
+            u = x.get("page") or x.get("url") or ""
+            lines.append(f"{i}. {x.get('src') or '—'} — {u[:120]}")
+        txt = "\n".join(lines)[:3500]
+        try:
+            await client.send_message(chat, txt, link_preview=False)
+            await e.answer("فرستادم")
+        except Exception:
+            await e.answer("نشد", alert=True)
+        return
+    if act == "close":
+        try:
+            await e.message.delete()
+        except Exception:
+            pass
+        PICF_ST.pop(chat, None)
+        await e.answer("بسته شد")
+        return
+    await e.answer("؟")
+
+
 @client.on(events.NewMessage(pattern=r"^/wall(?:\s+(.+))?$"))
 async def cmd_wall(e):
     if not e.is_private:
@@ -9492,8 +9638,14 @@ async def cmd_wall(e):
     st = await e.reply("🖼 دارم والپیپر می‌گیرم…")
     try:
         import tools as _tl
+        q_en = await asyncio.to_thread(_tl.to_english, q)
         p_ = await asyncio.to_thread(_tl.wall, q)
-        await client.send_file(e.chat_id, p_, caption=f"🖼 والپیپر «{q}»")
+        _cap = f"🖼 والپیپر «{q}»"
+        if q_en and q_en != q:
+            _cap += f" ({q_en})"
+        if getattr(_tl, "LAST_WALL_RANDOM", False):
+            _cap += "\n⚠️ عکسِ مرتبطی با این موضوع پیدا نشد — این یکی تصادفی است."
+        await client.send_file(e.chat_id, p_, caption=_cap)
         Path(p_).unlink(missing_ok=True)
         await st.delete()
     except Exception as ex:
@@ -9606,7 +9758,7 @@ async def cmd_fun(e):
         "💡 /fact — دانستنی\n"
         "💘 /love علی | سارا — عشق‌سنج\n"
         "🔒 /hack — هک نمایشی\n"
-        "🎨 /logo 1 متن | /quote متن | /wall | /img\n"
+        "🎨 /logo 1 متن | /quote متن | /wall | /picf عبارت | /img\n"
         "🎲 /dice | 🐒 /kang | 🖼 /stickify | 😂 /meme | 🔥 /fry\n\n"
         "همه‌ی این‌ها با اکانت خودت (اکانت‌خوان) هم کار می‌کنند — در هر چتی بنویس.")
 
@@ -10478,7 +10630,28 @@ async def cmd_sc_test(e):
                 pass
             lines.append(f"✅ **دانلودِ واقعی** — {soundcloud.fmt_size(_one['size'])} · "
                          f"{_dt:.1f}ث · {_how}")
-            lines.append("   یعنی کلِ مسیر (دانلود → تبدیل → فایل) سالم است.")
+            # 🧪 مهم‌ترین بخش: همان فایل را واقعاً به تلگرام می‌فرستیم
+            try:
+                await client.send_file(
+                    e.chat_id, _one["path"],
+                    caption=(f"🧪 تستِ ارسال — {soundcloud.fmt_size(_one['size'])}\n"
+                             "اگر این پیام رسید، ارسال هم سالم است."),
+                    supports_streaming=True)
+                lines.append("✅ **ارسال به تلگرام** — فایل همین حالا رسید")
+            except Exception as _se:
+                lines.append("❌ **ارسال به تلگرام** — "
+                             + soundcloud.classify_error(_se))
+                lines.append(f"`{type(_se).__name__}: {str(_se)[:160]}`")
+                try:
+                    _alt = await asyncio.to_thread(
+                        soundcloud.reencode_smaller, _one["path"])
+                    if _alt:
+                        _sz = soundcloud.fmt_size(__import__("os").path.getsize(_alt))
+                        await client.send_file(e.chat_id, _alt,
+                                               caption=f"🧪 نسخهٔ سبک‌تر ({_sz}) — رسید؟")
+                        lines.append(f"✅ نسخهٔ سبک‌تر ({_sz}) فرستاده شد — پس مشکل «حجم» است.")
+                except Exception as _e2:
+                    lines.append(f"⚠️ نسخهٔ سبک‌تر هم نشد: {type(_e2).__name__}")
             soundcloud.cleanup([x["path"] for x in _m])
         except Exception as ex:
             lines.append("❌ **دانلودِ واقعی** — " + soundcloud.classify_error(ex))
@@ -10489,6 +10662,15 @@ async def cmd_sc_test(e):
             except Exception:
                 pass
             lines.append("   ↑ همین خطا برای آهنگِ تو هم هست؛ همین را برایم بفرست.")
+    # 🧾 آخرین خطای ثبت‌شده — حتی اگر همین حالا موفق بوده باشیم
+    try:
+        _le = dict(soundcloud.LAST_ERROR or {})
+        if _le.get("text"):
+            lines.append(f"🧾 آخرین خطای ثبت‌شده: `{_le.get('type')}: "
+                         f"{str(_le.get('text'))[:200]}`")
+    except Exception:
+        pass
+    lines.append(f"🏷 نسخه: `{BOT_VERSION}`")
     lines.append("")
     lines.append("📌 اگر همه ✅ بود ولی آهنگِ خودت دانلود نشد، همان لینک را دوباره بفرست؛ "
                  "اگر باز نشد، پیامِ ربات را برایم بفرست (چه نوشت؟).")
@@ -12149,10 +12331,33 @@ async def _sc_run(chat, mode, status=None):
                     if _try == 0:
                         await asyncio.sleep(4)
                         continue
+                    # ۳ پلهٔ نجات: فایلِ معمولی → «سند» → نسخهٔ سبک‌تر
                     _sz = soundcloud.fmt_size(m.get("size"))
-                    await client.send_message(
-                        chat, f"⚠️ ارسال یکی از فایل‌ها نشد ({_sz} · {_nm}).\n"
-                              f"اگر تکرار شد، همان آهنگ را با «کیفیت اصلی» بگیر.")
+                    _saved = False
+                    try:
+                        await client.send_file(chat, m["path"], caption=_cap,
+                                               attributes=_attrs, force_document=True)
+                        _saved = True
+                    except Exception:
+                        pass
+                    if not _saved and (m.get("size") or 0) > 12 * 1024 * 1024:
+                        try:
+                            _small = await asyncio.to_thread(
+                                soundcloud.reencode_smaller, m["path"])
+                            if _small:
+                                await client.send_file(
+                                    chat, _small,
+                                    caption=_cap + "\n🎚 نسخهٔ سبک‌تر (۱۲۸k)")
+                                _saved = True
+                                soundcloud.cleanup([_small])
+                        except Exception:
+                            pass
+                    if _saved:
+                        _ok = True
+                    else:
+                        await client.send_message(
+                            chat, f"⚠️ ارسالِ فایل نشد ({_sz} · {_nm}).\n"
+                                  f"«کیفیت اصلی» را امتحان کن یا کمی بعد دوباره بزن.")
             if _ok:
                 sent += 1
         soundcloud.cleanup([m["path"] for m in metas])
@@ -12173,10 +12378,43 @@ async def _sc_run(chat, mode, status=None):
             if sent:
                 await client.send_message(chat, f"✅ {sent} آهنگ فرستاده شد.{tail}")
     except Exception as ex:
+        print("sc_run err:", type(ex).__name__, str(ex)[:300], flush=True)
+        _resc = False
         try:
-            await msg.edit(_sc_err_text(chat, ex))
-        except Exception:
-            await client.send_message(chat, _sc_err_text(chat, ex))
+            try:
+                await msg.edit("🔁 تلاشِ دوم با روشِ ساده…")
+            except Exception:
+                pass
+            _mm, _bb, _ww = await asyncio.to_thread(soundcloud.download, url, mode)
+            _got = 0
+            for m in _mm:
+                try:
+                    await client.send_file(
+                        chat, m["path"],
+                        caption=(f"🎧 {m['title'][:60]}\n"
+                                 f"👤 {m.get('artist') or 'SoundCloud'}\n🎵 از سانکلود"),
+                        attributes=[DocumentAttributeAudio(
+                            int(m.get("duration") or 1),
+                            title=(m.get("title") or "?")[:60],
+                            performer=(m.get("artist") or "SoundCloud")[:60])],
+                        supports_streaming=True)
+                    _got += 1
+                except Exception as _ex3:
+                    print("resc send:", type(_ex3).__name__, str(_ex3)[:200], flush=True)
+            soundcloud.cleanup([m["path"] for m in _mm])
+            if _got:
+                _resc = True
+                try:
+                    await msg.edit(f"✅ {_got} آهنگ فرستاده شد (با روشِ دوم).")
+                except Exception:
+                    pass
+        except Exception as ex2:
+            print("sc_run rescue failed:", type(ex2).__name__, str(ex2)[:300], flush=True)
+        if not _resc:
+            try:
+                await msg.edit(_sc_err_text(chat, ex))
+            except Exception:
+                await client.send_message(chat, _sc_err_text(chat, ex))
     finally:
         SC_BUSY.discard(chat)
 
@@ -12261,12 +12499,17 @@ async def sc_cb(e):
     try:
         await _sc_run(chat, mode, status=e.message)
     except Exception as ex:
+        import traceback as _tb
         print("sc_cb run:", ex, flush=True)
+        print(_tb.format_exc()[:1200], flush=True)
         try:
-            await e.answer("خطا — دوباره امتحان کن", alert=True)
+            await e.answer("خطا — جزئیات در پیام", alert=True)
         except Exception:
             pass
-        await client.send_message(chat, "😖 " + soundcloud.classify_error(ex))
+        try:
+            await client.send_message(chat, _sc_err_text(chat, ex))
+        except Exception:
+            pass
 
 
 def _save_yt_cookies(text: str) -> bool:
@@ -18359,6 +18602,7 @@ SMART_FEATURES = (
     "📥 کانال محدود", "🏷 تگ فایل", "🎙 ویس به متن", "🗜 کم‌حجم‌سازی",
     "📊 وضعیت اکانت", "🔗 اتصال اکانت",
     "⭐️ استارز و گیفت‌ها", "🎉 ری‌اکشن دلخواه", "🎉 افکت پیام", "🔒 فایل رمزدار",
+    "🖼 جستجوی عکس (/picf)", "🖼 والپیپر با موضوع (/wall)",
 )
 
 
