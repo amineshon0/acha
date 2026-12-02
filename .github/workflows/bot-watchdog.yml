@@ -1,14 +1,14 @@
 name: bot-watchdog
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  سگ‌نگهبان: هر ساعت چک می‌کند که workflow اصلی (bot-24x7) در حال اجرا یا در صف
+#  سگ‌نگهبان: هر ۱۵ دقیقه چک می‌کند که workflow اصلی (bot-24x7) در حال اجرا
 #  باشد؛ اگر نبود (مثلاً اجرای زمان‌بندی‌شده توسط گیت‌هاب skip شده باشد) دستی
 #  راه‌اندازی‌اش می‌کند. این فایل اختیاری است ولی «آپ‌تایم» را خیلی بهتر می‌کند.
 # ══════════════════════════════════════════════════════════════════════════════
 
 on:
   schedule:
-    - cron: "23 * * * *"          # هر ساعت، دقیقهٔ ۲۳
+    - cron: "*/15 * * * *"        # هر ۱۵ دقیقه (گیت‌هاب اجرای ساعتی را زیاد جا می‌انداخت)
   workflow_dispatch:
 
 permissions:
@@ -27,26 +27,51 @@ jobs:
             const { owner, repo } = context.repo;
             const wf = 'bot-24x7.yml';
 
-            let active = 0;
-            for (const status of ['in_progress', 'queued', 'requested', 'pending']) {
-              try {
-                const { data } = await github.rest.actions.listWorkflowRuns({
-                  owner, repo, workflow_id: wf, status, per_page: 5,
-                });
-                active += data.total_count;
-                core.info(`${status}: ${data.total_count}`);
-              } catch (e) {
-                core.info(`${status}: خطا (${e.message})`);
+            // اجراهای «در حال کار» و «در صف» را جدا می‌شماریم.
+            // باگِ قبلی: یک اجرای «در صفِ گیرکرده» هم «فعال» حساب می‌شد،
+            // پس سگ‌نگهبان فکر می‌کرد ربات بالاست و کاری نمی‌کرد ⇒ ربات می‌خوابید.
+            let inProgress = 0, queuedFresh = 0, queuedStale = 0;
+            const now = Date.now();
+            try {
+              const { data } = await github.rest.actions.listWorkflowRuns({
+                owner, repo, workflow_id: wf, per_page: 20,
+              });
+              for (const r of data.workflow_runs || []) {
+                const ageMin = (now - new Date(r.created_at).getTime()) / 60000;
+                if (r.status === 'in_progress') inProgress++;
+                else if (['queued', 'requested', 'waiting', 'pending'].includes(r.status)) {
+                  if (ageMin <= 25) queuedFresh++; else queuedStale++;
+                }
               }
+            } catch (e) {
+              core.info(`خطا در خواندن اجراها: ${e.message}`);
             }
+            core.info(`در حال اجرا: ${inProgress} | در صفِ تازه: ${queuedFresh} | صفِ گیرکرده: ${queuedStale}`);
 
-            if (active > 0) {
-              core.info(`✅ ربات فعال است (${active} اجرا) — کاری لازم نیست`);
+            if (inProgress > 0) {
+              core.info('✅ ربات در حال اجراست — کاری لازم نیست');
               return;
             }
+            if (queuedFresh > 0) {
+              core.info('⏳ یک اجرای تازه در صف است — صبر می‌کنیم');
+              return;
+            }
+            if (queuedStale > 0) {
+              core.warning(`⚠️ ${queuedStale} اجرا بیش از ۲۵ دقیقه در صف مانده (گیرکرده) — کنسل و اجرای تازه`);
+              try {
+                const { data } = await github.rest.actions.listWorkflowRuns({
+                  owner, repo, workflow_id: wf, per_page: 20,
+                });
+                for (const r of data.workflow_runs || []) {
+                  if (['queued', 'requested', 'waiting', 'pending'].includes(r.status)) {
+                    await github.rest.actions.cancelWorkflowRun({ owner, repo, run_id: r.id });
+                  }
+                }
+              } catch (e) { core.info(`کنسل نشد: ${e.message}`); }
+            }
 
-            const { data: r } = await github.rest.repos.get({ owner, repo });
-            const ref = r.default_branch || 'main';
+            const { data: rp } = await github.rest.repos.get({ owner, repo });
+            const ref = rp.default_branch || 'main';
             core.warning(`⛔ هیچ اجرای فعالی نیست — راه‌اندازی مجدد روی شاخهٔ ${ref}`);
             await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: wf, ref });
             core.info('✅ دستور اجرا صادر شد');
