@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.55.0"
+BOT_VERSION = "v25.57.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -10372,7 +10372,7 @@ async def cmd_soundcloud(e):
     await _sc_fetch_and_card(e.chat_id, soundcloud.extract_url(arg), status=status)
 
 
-@client.on(events.NewMessage(pattern=r"^/sctest$"))
+@client.on(events.NewMessage(pattern=r"^/sctest(?:\s+(\S+))?$"))
 async def cmd_sc_test(e):
     """🔍 خودآزماییِ سانکلود — می‌گوید کدام حلقه مشکل دارد."""
     if not e.is_private:
@@ -10380,7 +10380,12 @@ async def cmd_sc_test(e):
     if e.sender_id not in ADMIN_IDS:
         await e.reply("ℹ️ این دستور فقط برای مدیر است.")
         return
-    status = await e.reply("🔍 خودآزماییِ سانکلود… (تا ۴۰ ثانیه — یک دانلودِ واقعی هم تست می‌شود)")
+    _arg = ""
+    try:
+        _arg = (e.pattern_match.group(1) or "").strip()
+    except Exception:
+        _arg = ""
+    status = await e.reply("🔍 خودآزماییِ سانکلود… (تا ۶۰ ثانیه — یک دانلودِ واقعی هم تست می‌شود)")
     lines = ["🔍 **خودآزماییِ سانکلود**", ""]
     # ۱) ماژول
     lines.append(("✅" if (SC_OK and soundcloud is not None) else "❌") +
@@ -10428,7 +10433,11 @@ async def cmd_sc_test(e):
     # ۵) سوئیچِ قابلیت
     lines.append(("✅" if feature_enabled("sc") else "⚠️") + " قابلیت در «⚙️ قابلیت‌ها»")
     # ۶) دسترسیِ شبکه + یک آهنگِ واقعی
-    probe = "https://soundcloud.com/forss/flickermood"
+    probe = ("https://soundcloud.com/forss/flickermood"
+             if not (soundcloud and _arg and soundcloud.is_sc_url(_arg))
+             else soundcloud.extract_url(_arg))
+    if _arg:
+        lines.append(f"🔗 آهنگِ آزمایش: `{probe[-45:]}`")
     if not okv:
         lines.append("⚪️ شبکه/سرویس — تست نشد (اول موتورِ yt-dlp را درست کن)")
     else:
@@ -10460,6 +10469,13 @@ async def cmd_sc_test(e):
             _one = _m[0]
             _how = {"orig": "فایلِ اصلی (MP3 نشد)",
                     "thumb": "MP3 بدونِ کاور"}.get(getattr(soundcloud, "LAST_WARN", ""), "MP3 320")
+            try:
+                if getattr(soundcloud, "ATTEMPTS", None):
+                    _how += " | تلاش‌ها: " + "، ".join(
+                        f"{a['mode']}{'✅' if a.get('ok') else '❌'}"
+                        for a in soundcloud.ATTEMPTS)
+            except Exception:
+                pass
             lines.append(f"✅ **دانلودِ واقعی** — {soundcloud.fmt_size(_one['size'])} · "
                          f"{_dt:.1f}ث · {_how}")
             lines.append("   یعنی کلِ مسیر (دانلود → تبدیل → فایل) سالم است.")
@@ -11929,9 +11945,20 @@ def _sc_err_text(chat, ex) -> str:
     txt = body if body.startswith(_heads) else "😖 " + body
     try:
         if int(getattr(chat, "id", chat) or 0) in ADMIN_IDS:
-            le = dict(getattr(soundcloud, "LAST_ERROR", {}) or {})
-            if le.get("text"):
-                txt += f"\n\n🐞 `{le.get('type')}: {str(le.get('text'))[:140]}`"
+            lines = []
+            try:
+                for i, a in enumerate(list(getattr(soundcloud, "ATTEMPTS", []))[:3], 1):
+                    mark = "✅" if a.get("ok") else "❌"
+                    lines.append(f"{mark} تلاش{i} ({a.get('mode')}): "
+                                 f"{a.get('type')} {str(a.get('err'))[:90]}")
+            except Exception:
+                pass
+            if not lines:
+                le = dict(getattr(soundcloud, "LAST_ERROR", {}) or {})
+                if le.get("text"):
+                    lines.append(f"🐞 {le.get('type')}: {str(le.get('text'))[:120]}")
+            if lines:
+                txt += "\n\n🐞 گزارشِ تلاش‌ها (فقط مدیر):\n" + "\n".join(lines)
     except Exception:
         pass
     return txt
@@ -12101,18 +12128,33 @@ async def _sc_run(chat, mode, status=None):
             pass
         sent = 0
         for m in metas:
-            try:
-                await client.send_file(
-                    chat, m["path"],
-                    caption=(f"🎧 {m['title'][:60]}\n👤 {m.get('artist') or 'SoundCloud'}"
-                             f"\n🎵 از سانکلود"),
-                    attributes=[DocumentAttributeAudio(
-                        int(m.get("duration") or 1),
-                        title=(m.get("title") or "?")[:60],
-                        performer=(m.get("artist") or "SoundCloud")[:60])])
+            _cap = (f"🎧 {m['title'][:60]}\n👤 {m.get('artist') or 'SoundCloud'}"
+                    f"\n🎵 از سانکلود")
+            _attrs = [DocumentAttributeAudio(
+                int(m.get("duration") or 1),
+                title=(m.get("title") or "?")[:60],
+                performer=(m.get("artist") or "SoundCloud")[:60])]
+            _ok = False
+            for _try in range(2):
+                try:
+                    await client.send_file(chat, m["path"], caption=_cap,
+                                           attributes=_attrs, supports_streaming=True)
+                    _ok = True
+                    break
+                except Exception as ex:
+                    _nm = type(ex).__name__
+                    if "Flood" in _nm or "flood" in str(ex).lower():
+                        await asyncio.sleep(10)          # محدودیتِ ارسالِ تلگرام
+                        continue
+                    if _try == 0:
+                        await asyncio.sleep(4)
+                        continue
+                    _sz = soundcloud.fmt_size(m.get("size"))
+                    await client.send_message(
+                        chat, f"⚠️ ارسال یکی از فایل‌ها نشد ({_sz} · {_nm}).\n"
+                              f"اگر تکرار شد، همان آهنگ را با «کیفیت اصلی» بگیر.")
+            if _ok:
                 sent += 1
-            except Exception as ex:
-                await client.send_message(chat, f"⚠️ ارسال یکی از فایل‌ها نشد: {str(ex)[:80]}")
         soundcloud.cleanup([m["path"] for m in metas])
         tail = ""
         if big:

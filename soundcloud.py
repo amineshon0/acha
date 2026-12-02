@@ -86,6 +86,7 @@ def _cookiefile():
 
 # ────────────────────────────────────────────────────── گزینه‌ها
 LAST_ERROR = {}          # آخرین خطای فنی (فقط برای /sctest)
+ATTEMPTS = []            # هر تلاش: {"mode", "ok", "type", "err"} — برای /sctest
 
 
 def _remember(ex):
@@ -102,7 +103,8 @@ def _opts_min(download=False, outtmpl=None, playlist=False, playlist_max=PLAYLIS
     yt-dlp روی سرور با گزینه‌های کاملِ ما سازگار نیست."""
     opts = {
         "quiet": True, "no_warnings": True, "noprogress": True,
-        "nocheckcertificate": True, "socket_timeout": 25, "retries": 2,
+        "nocheckcertificate": True, "socket_timeout": 40, "retries": 10,
+        "fragment_retries": 15, "concurrent_fragment_downloads": 1, "hls_prefer_native": True,
         "noplaylist": not playlist, "ignoreerrors": False,
         "http_headers": {"User-Agent": UA},
     }
@@ -124,8 +126,12 @@ def _opts(download=False, outtmpl=None, progress=None, playlist=False,
         "no_warnings": True,
         "noprogress": True,
         "nocheckcertificate": True,
-        "socket_timeout": 25,
-        "retries": 2,
+        "socket_timeout": 40,
+        "retries": 10,                 # تلاشِ دوباره برای هر قطعه/درخواست
+        "fragment_retries": 15,        # ساندکلاد HLS است: قطعه‌های زیاد ⇒ خطای موقت رایج است
+        "extractor_retries": 3,
+        "concurrent_fragment_downloads": 1,   # یکی‌یکی ⇒ کمتر گیرِ محدودیتِ IP می‌کند
+        "hls_prefer_native": True,
         "noplaylist": not playlist,
         "ignoreerrors": False,          # خطای واقعی باید بالا بیاید، نه None
         "http_headers": {"User-Agent": UA},
@@ -344,6 +350,7 @@ def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLA
         raise RuntimeError("yt-dlp نصب نیست (در requirements هست) — pip install yt-dlp")
     global LAST_WARN
     LAST_WARN = ""
+    ATTEMPTS.clear()
     if str(mode).lower() not in ("mp3", "orig"):
         mode = "mp3"
     prog = progress if progress is not None else {}
@@ -373,11 +380,25 @@ def download(url: str, mode: str = "mp3", progress=None, playlist_max: int = PLA
                 LAST_WARN = "orig"                # فایلِ اصلی به‌جای MP3
             elif i == 1 and not LAST_WARN:
                 LAST_WARN = "thumb"               # MP3 بدونِ کاور
+            try:
+                ATTEMPTS.append({"mode": m, "ok": True, "type": "",
+                                 "err": f"{len(metas)} فایل"})
+            except Exception:
+                pass
             prog["stage"] = "آماده"
             return metas, big, bool(preview > 0 or LAST_WARN)
         except Exception as ex:
             _remember(ex)
             last = ex
+            try:
+                time.sleep(3 if i == 0 else 10)     # فرصت به سرویس/شبکه
+            except Exception:
+                pass
+            try:
+                ATTEMPTS.append({"mode": m, "ok": False,
+                                 "type": type(ex).__name__, "err": str(ex)[:160]})
+            except Exception:
+                pass
             prog["stage"] = "تلاشِ بعدی…"
             continue
     raise last if last else RuntimeError("nodl")
@@ -430,6 +451,9 @@ def classify_error(ex) -> str:
                 "«🔑 کلیدها → 🎧 سانکلود» ست کن (کوکیِ `oauth_token` اکانتِ خودت).")
     if "geo" in s or "country" in s:
         return "🌍 برای کشورِ سرور ما محدود شده است (geo-block)."
+    if "fragment" in s or "m3u8" in s or "hls" in s:
+        return ("📡 سرویس موقعِ فرستادنِ فایل نیمه‌کاره قطع شد (خطای قطعه‌های HLS).\n"
+                "یک بار دیگر بزن؛ اگر تکرار شد، «کیفیت اصلی» را امتحان کن یا کمی بعد.")
     if "timed out" in s or "timeout" in s or "connection" in s or "network" in s:
         return "📡 شبکه به SoundCloud نرسید — یک بار دیگر امتحان کن."
     if "بزرگ‌تر" in str(ex):
