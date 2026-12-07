@@ -31,6 +31,7 @@ SECTION_INFO = {
     "tgstore_msgid.json": "🧭 شناسه‌ی پیام حافظه",
     "tgstore_group_msgid.json": "🧭 شناسه‌ی پیام گروه",
     "group_cfg.json": "🏛 تنظیمات بخش‌های گروه مای‌ربات",
+    "review_cfg.json": "🔎 تنظیمات بخشِ بررسی (اکانت‌خوان)",
     "sd_sessions.json": "📸 نشست کاربران عکس خودمحو",
     "sd_settings.json": "⚙️ حالت دریافت مدیا",
     "extra_sources.json": "📡 کانال‌های منبع اضافه",
@@ -518,6 +519,16 @@ async def _flush() -> bool:
             return True
         except Exception:
             return False
+
+
+async def force_flush() -> bool:
+    """💾 بکاپِ فوری — مهلتِ «پیام تازه» را نادیده می‌گیرد (برای بکاپِ روزانه)."""
+    _last_new["ts"] = 0.0
+    _state["dirty"] = True
+    ok = await _flush()
+    if ok:
+        _state["dirty"] = False
+    return ok
 
 
 async def loop():

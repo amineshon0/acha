@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.61.0"
+BOT_VERSION = "v25.64.1"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -2480,6 +2480,8 @@ client.add_event_handler(_setup_cmd("tag", "تگ"),
                          events.NewMessage(pattern=r"^/settag$"))
 client.add_event_handler(_setup_cmd("log", "گزارش مکالمه"),
                          events.NewMessage(pattern=r"^/setlog$"))
+client.add_event_handler(_setup_cmd("review", "بررسی (آرشیو اکانت‌خوان)"),
+                         events.NewMessage(pattern=r"^/setreview$"))
 
 
 # ═══════════════ /settopic — ثبت بخش گروه از چت خصوصی (بدون نیاز به پیام گروه) ═══════════════
@@ -2491,6 +2493,7 @@ _TOPIC_ALIASES = {
     "media": "media", "عکس": "media", "عکس‌ها": "media", "خودموف": "media",
     "tag": "tag", "تگ": "tag", "تیگ": "tag", "اسم": "tag", "rename": "tag",
     "log": "log", "لاگ": "log", "گزارش": "log", "transcript": "log",
+    "review": "review", "بررسی": "review", "بررسی‌ها": "review", "پایش": "review",
 }
 
 
@@ -2508,7 +2511,8 @@ async def cmd_settopic(e):
                            ("اطلاعیه", GROUP_CFG.get("announce")),
                            ("عکس‌ها", GROUP_CFG.get("media")),
                            ("تگ", GROUP_CFG.get("tag")),
-                           ("گزارش", GROUP_CFG.get("log"))])
+                           ("گزارش", GROUP_CFG.get("log")),
+                           ("بررسی", GROUP_CFG.get("review"))])
         await e.reply(
             "🗂 ثبت بخش‌های گروه از همین چت (وقتی دستور داخل گروه جواب نمی‌دهد):\n\n"
             "• /settopic backup 5 ← بخش ذخیره روی تاپیک ۵\n"
@@ -2524,10 +2528,11 @@ async def cmd_settopic(e):
     sec = _TOPIC_ALIASES.get(parts[0].lower()) or _TOPIC_ALIASES.get(parts[0])
     if not sec:
         await e.reply(f"❓ بخش را نشناختم: «{parts[0]}»\n"
-                      "مجاز: backup/ذخیره | compress/کم‌حجم | announce/اطلاعیه | media/عکس")
+                      "مجاز: backup/ذخیره | compress/کم‌حجم | announce/اطلاعیه | media/عکس | "
+                      "log/گزارش | review/بررسی")
         return
     labels = {"backup": "ذخیره", "compress": "کم‌حجم",
-              "announce": "اطلاعیه", "media": "عکس‌های دانلودی",
+              "announce": "اطلاعیه", "media": "عکس‌های دانلودی", "review": "بررسی",
               "tag": "تگ", "log": "گزارش مکالمه"}
     if len(parts) >= 3:
         try:
@@ -4697,7 +4702,7 @@ MAGENT_HELP = (
     "• /welcome — خوش‌آمدگویی خودکار گروه\n\n"
     "⏰ زمان‌بندی | 👩‍💼 منشی | ⏳ شمارش معکوس | 🌐 سرچ اینترنت\n"
     "🧰 بیشتر: /dict /calc /paste /gps /id /note /dice /sd /poto /mediainfo /thumb /carbon /hash\n"
-    "🎨 سوم: /time /wall /picf /img /logo /quote /fry /glitch /collage /poll /create /rename\n"
+    "🎨 سوم: /time /wall /picf /aiimg /img /logo /quote /fry /glitch /collage /poll /create /rename\n"
     "🛡 گروه: /invite /ban /unban /mute /unmute /pin /promote /demote /archive /md /mention /broadcast\n"
     "🎮 سرگرمی: /fun /coin /roll /8ball /joke /fact /love /hack /spam /stickify /kang /warn /lock /button\n"
     "🛠 پرو: /shot سایت /repo یوزر/ریپو /upload /transfer @کانال /py کد /figlet /setkey /reddit /np /nsfw\n"
@@ -6922,7 +6927,7 @@ _UB_CMDS = ("/purge", "/whois", "/stats", "/afk", "/filter", "/welcome",
             "/ocr", "/rmbg", "/meme",
             "/dict", "/carbon", "/paste", "/gps", "/calc", "/hash", "/id",
             "/mediainfo", "/thumb", "/poto", "/sd", "/dice", "/note", "/notes",
-            "/time", "/wall", "/picf", "/img", "/logo", "/quote", "/fry", "/glitch",
+            "/time", "/wall", "/picf", "/aiimg", "/img", "/logo", "/quote", "/fry", "/glitch",
             "/collage", "/poll", "/create", "/rename", "/archive", "/unarchive",
             "/invite", "/ban", "/unban", "/mute", "/unmute", "/pin",
             "/promote", "/demote", "/md", "/mention", "/broadcast",
@@ -9481,6 +9486,36 @@ async def cmd_time(e):
 
 
 PICF_ST = {}          # chat → {q, page, srcs}
+_PIC_RATE = {}        # (chat) / (chat,user) → [زمان‌ها]
+
+
+def _rate_ok(key, n=3, win=60.0) -> bool:
+    """محدودیتِ نرخِ ساده — n درخواست در win ثانیه."""
+    now = time.time()
+    arr = [t for t in (_PIC_RATE.get(key) or []) if now - t < win]
+    if len(arr) >= n:
+        _PIC_RATE[key] = arr
+        return False
+    arr.append(now)
+    _PIC_RATE[key] = arr
+    return True
+
+
+def _pic_gate_group(e):
+    """اجازهٔ استفاده در گروه: قابلیت روشن باشد + محدودیتِ نرخِ گروه و کاربر.
+
+    برمی‌گرداند: (ok, پیامِ خطا یا "")
+    """
+    if feature_enabled("ai") is False:
+        return False, "⚙️ قابلیتِ عکس در تنظیماتِ ربات خاموش است."
+    if not _rate_ok(("c", e.chat_id), 4, 60):
+        return False, "⏳ این گروه تازه چند جستجو کرد — یک دقیقه بعد دوباره."
+    if not _rate_ok(("u", e.chat_id, e.sender_id), 2, 60):
+        return False, "⏳ کمی آرام‌تر! هر نفر ۲ جستجو در دقیقه."
+    return True, ""
+
+
+PICF_ST = {}          # chat → {q, page, srcs}
 
 
 def _picf_kb(has_more=True):
@@ -9555,15 +9590,65 @@ async def _picf_run(chat, q, page=1, n=4, status=None):
     await client.send_message(chat, info, buttons=_picf_kb())
 
 
+@client.on(events.NewMessage(pattern=r"^/(?:aiimg|aicar|تصویرساز)(?:\s+(.+))?$"))
+async def cmd_aiimg(e):
+    """🎨 /aiimg توصیف — ساختِ عکس با AI (پیوی و گروه) — رایگان، بدونِ کلید."""
+    if e.is_private:
+        await note_user(e)
+        if not is_allowed_feat(e.chat_id, "ai"):
+            await e.reply(_need_sub_reply(e.chat_id))
+            return
+    else:
+        okg, why = _pic_gate_group(e)
+        if not okg:
+            if why:
+                try:
+                    await e.reply(why)
+                except Exception:
+                    pass
+            return
+    q = (e.pattern_match.group(1) or "").strip()
+    if not q:
+        await e.reply("🎨 توصیف را هم بنویس؛ مثلاً:\n`/aiimg گربه‌ای با عینک آفتابی`")
+        return
+    st = await e.reply(f"🎨 دارم می‌سازم: «{q[:40]}»…")
+    try:
+        p_ = await asyncio.to_thread(_ai_image, q[:300])
+        await client.send_file(e.chat_id, p_,
+                               caption=f"🎨 «{q[:60]}»\nساخته‌شده با AI (رایگان)",
+                               supports_streaming=False)
+        try:
+            Path(p_).unlink(missing_ok=True)
+        except Exception:
+            pass
+        try:
+            await st.delete()
+        except Exception:
+            pass
+    except Exception as ex:
+        try:
+            await st.edit(f"❌ ساختِ عکس نشد: {str(ex)[:120]}")
+        except Exception:
+            await e.reply(f"❌ ساختِ عکس نشد: {str(ex)[:120]}")
+
+
 @client.on(events.NewMessage(pattern=r"^/picf(?:\s+(.+))?$"))
 async def cmd_picf(e):
-    """🖼 /picf عبارت — جستجوی عکس با عبارت (Bing ← Openverse ← Wikimedia، رایگان)"""
-    if not e.is_private:
-        return
-    await note_user(e)
-    if not is_allowed_feat(e.chat_id, "ai"):
-        await e.reply(_need_sub_reply(e.chat_id))
-        return
+    """🖼 /picf عبارت — جستجوی عکس (پیوی و گروه) — Bing ← Openverse ← Wikimedia."""
+    if e.is_private:
+        await note_user(e)
+        if not is_allowed_feat(e.chat_id, "ai"):
+            await e.reply(_need_sub_reply(e.chat_id))
+            return
+    else:
+        okg, why = _pic_gate_group(e)
+        if not okg:
+            if why:
+                try:
+                    await e.reply(why)
+                except Exception:
+                    pass
+            return
     q = (e.pattern_match.group(1) or "").strip()
     if not q:
         await e.reply("🖼 عبارت را هم بنویس؛ مثلاً:\n`/picf قطره آب`\n"
@@ -9628,21 +9713,28 @@ async def picf_cb(e):
 
 @client.on(events.NewMessage(pattern=r"^/wall(?:\s+(.+))?$"))
 async def cmd_wall(e):
-    if not e.is_private:
-        return
-    await note_user(e)
-    if not is_allowed_feat(e.chat_id, "ai"):
-        await e.reply(_need_sub_reply(e.chat_id))
-        return
+    """🖼 /wall عبارت — والپیپر با موضوع (پیوی و گروه)."""
+    if e.is_private:
+        await note_user(e)
+        if not is_allowed_feat(e.chat_id, "ai"):
+            await e.reply(_need_sub_reply(e.chat_id))
+            return
+    else:
+        okg, why = _pic_gate_group(e)
+        if not okg:
+            if why:
+                try:
+                    await e.reply(why)
+                except Exception:
+                    pass
+            return
     q = (e.pattern_match.group(1) or "nature").strip()
     st = await e.reply("🖼 دارم والپیپر می‌گیرم…")
     try:
         import tools as _tl
         q_en = await asyncio.to_thread(_tl.to_english, q)
         p_ = await asyncio.to_thread(_tl.wall, q)
-        _cap = f"🖼 والپیپر «{q}»"
-        if q_en and q_en != q:
-            _cap += f" ({q_en})"
+        _cap = f"🖼 والپیپر «{q}»"      # ← همان متنِ قبلی، بدونِ هیچ افزودنی
         if getattr(_tl, "LAST_WALL_RANDOM", False):
             _cap += "\n⚠️ عکسِ مرتبطی با این موضوع پیدا نشد — این یکی تصادفی است."
         await client.send_file(e.chat_id, p_, caption=_cap)
@@ -9758,7 +9850,7 @@ async def cmd_fun(e):
         "💡 /fact — دانستنی\n"
         "💘 /love علی | سارا — عشق‌سنج\n"
         "🔒 /hack — هک نمایشی\n"
-        "🎨 /logo 1 متن | /quote متن | /wall | /picf عبارت | /img\n"
+        "🎨 /logo 1 متن | /quote متن | /wall | /picf عبارت | /aiimg توصیف | /img\n"
         "🎲 /dice | 🐒 /kang | 🖼 /stickify | 😂 /meme | 🔥 /fry\n\n"
         "همه‌ی این‌ها با اکانت خودت (اکانت‌خوان) هم کار می‌کنند — در هر چتی بنویس.")
 
@@ -15834,6 +15926,7 @@ FEAT_NAMES = {
     "sd":       "📸 عکس خودمحو",
     "pdfcut":   "✂️ تیکه کردن PDF",
     "sc":       "🎧 سانکلود (آهنگ)",
+    "logedit":  "✏️ گزارشِ ویرایش‌ها (در تاپیک گزارش)",
 }
 
 
@@ -15853,10 +15946,15 @@ def _flags_save(d):
         pass
 
 
+# پرچم‌هایی که پیش‌فرض‌شان «خاموش» است (تا حجمِ گزارش بالا نرود)
+FEAT_DEFAULT_OFF = {"logedit"}
+
+
 def feature_enabled(key: str) -> bool:
     if key == "bargh" and globals().get("BARGH_BLOCKED"):
         return False                     # 🚫 مسدودسازی کلیِ فصل
-    return bool(_flags_load().get(key, True))
+    default = key not in FEAT_DEFAULT_OFF
+    return bool(_flags_load().get(key, default))
 
 
 def _set_feature(key: str, on: bool):
@@ -17518,6 +17616,7 @@ def reload_all_memory():
     global users_seen, history, admins_known, pending
     load_all()
     load_group_cfg()
+    _tgstore_sync_target()
     try:
         bargha.load_state()
     except Exception:
@@ -17996,6 +18095,11 @@ async def _start_user_watcher(uc):
             return True
         return False
 
+    try:
+        _review_attach(uc)
+        client.loop.run_until_complete(_review_set_me(uc))
+    except Exception:
+        pass
     uc.add_event_handler(
         on_user_ttl_media,
         events.NewMessage(incoming=True, func=lambda e: (
@@ -18014,6 +18118,30 @@ async def _start_user_watcher(uc):
     asyncio.ensure_future(uc.run_until_disconnected())
     asyncio.ensure_future(_userbot_connection_keeper())
     asyncio.ensure_future(_userbot_media_poll())
+
+
+def _review_attach(uc):
+    """هندلرهای بخشِ بررسی را به اکانت‌خوان وصل می‌کند (یک‌بار)."""
+    if uc is None or getattr(uc, "_review_attached", False):
+        return
+    try:
+        uc.add_event_handler(_review_on_msg, events.NewMessage())
+        uc.add_event_handler(_review_on_edit, events.MessageEdited())
+        uc._review_attached = True
+        globals()["REVIEW_ATTACHED"] = True
+        print("[review] هندلرِ بخشِ بررسی به اکانت‌خوان وصل شد ✅", flush=True)
+    except Exception as ex:
+        print(f"[review] اتصالِ هندلر نشد: {str(ex)[:100]}", flush=True)
+
+
+async def _review_set_me(uc=None):
+    try:
+        uc = uc or user_client
+        me = await uc.get_me()
+        uc._review_me = int(getattr(me, "id", 0) or 0)
+        globals()["REVIEW_ME"] = uc._review_me
+    except Exception:
+        pass
 
 
 async def _restore_user_client():
@@ -18065,6 +18193,10 @@ async def _restore_user_client():
         except Exception:
             pass
 
+        try:
+            _review_attach(uc)
+        except Exception:
+            pass
         log.info("userbot: اکانت‌خوان بازیابی و وصل شد ✅ (هندلر هویج هم فعال)")
     except Exception:
         log.exception("userbot restore")
@@ -18104,12 +18236,103 @@ async def _startup_report():
             f"💾 مخزن اسپیس: {repo}\n"
             f"💾 حافظه تلگرامی: {'✅' if st_['msg_found'] else '❌'}"
             f" — منبع: {st_.get('restored_from', '—')}\n"
+            + ("🔎 بخشِ بررسی: " + ("✅ روشن" if _review_ready()[0]
+                                    else "⚪️ " + _review_ready()[1]) + "\n")
+            + _backup_status_line() + "\n" +
             f"🏛 گروه: {sum(1 for s in GROUP_CFG.values() if s)}/۳ بخش تنظیم‌شده\n"
             f"📍 منطقه‌ها: {st_['regions']} | 👥 کاربران: {st_['users']}\n"
             f"🛰 کانفیگ‌های کانال‌ها: {len(anten.custom['v2']) if ANTEN_OK else 0}"
         f" | 📡 پروکسی‌ها: {len(anten.custom['mtproto']) if ANTEN_OK else 0}")
     except Exception:
         log.exception("startup report")
+
+
+LAST_BACKUP_FILE = Path("/tmp/last_backup.json")
+DAILY_BACKUP_H = max(1.0, float(os.environ.get("DAILY_BACKUP_HOURS", "24") or 24))
+DAILY_BACKUP_ON = os.environ.get("DAILY_BACKUP", "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _last_backup_get() -> float:
+    try:
+        return float(json.loads(LAST_BACKUP_FILE.read_text()).get("ts") or 0)
+    except Exception:
+        return 0.0
+
+
+def _last_backup_set(ts=None):
+    try:
+        LAST_BACKUP_FILE.write_text(json.dumps(
+            {"ts": float(ts or time.time()), "ver": BOT_VERSION}), encoding="utf-8")
+        persist.mark_dirty()
+    except Exception:
+        pass
+
+
+def _backup_status_line() -> str:
+    ts = _last_backup_get()
+    if not ts:
+        return "💾 بکاپِ تلگرامی: هنوز ثبت نشده"
+    age = int((time.time() - ts) / 3600)
+    nxt = max(0, int(DAILY_BACKUP_H - age))
+    return (f"💾 آخرین بکاپِ تلگرامی: {_fa_num(age)} ساعت پیش"
+            + (f" · بعدی ~{_fa_num(nxt)} ساعت" if DAILY_BACKUP_ON else " · روزانه خاموش"))
+
+
+def _tgstore_sync_target():
+    """🎯 مقصدِ بخشِ «ذخیره» را از تنظیماتِ گروه به حافظهٔ تلگرامی می‌دهد.
+
+    باگِ قبلی: tgstore.init قبل از load_group_cfg صدا زده می‌شد، پس مقصد خالی بود
+    و بکاپ‌ها جای «تاپیکِ ذخیره» می‌رفتند در چتِ خصوصیِ مدیر (و پیامِ قبلی هم پیدا نمی‌شد).
+    """
+    try:
+        cfg = GROUP_CFG.get("backup") or {}
+        if cfg.get("chat"):
+            tgstore.set_group_target(cfg["chat"], cfg.get("topic"))
+            return True
+    except Exception:
+        pass
+    return False
+
+
+async def _daily_backup_loop():
+    """💾 هر DAILY_BACKUP_Hours یک بکاپِ کامل، مستقل از ری‌استارت‌ها.
+
+    زمانِ آخرین بکاپ در فایل ذخیره می‌شود (و با persist به GitHub می‌رود)،
+    پس ری‌استارتِ ۵ ساعتهٔ گیت‌هاب تایمر را صفر نمی‌کند.
+    """
+    await asyncio.sleep(90)                       # بگذار ربات کامل بالا بیاید
+    _tgstore_sync_target()
+    while True:
+        try:
+            await _daily_backup_tick()
+        except Exception as ex:
+            print(f"[backup] loop: {str(ex)[:100]}", flush=True)
+        await asyncio.sleep(600)                  # هر ۱۰ دقیقه چک
+
+
+async def _daily_backup_tick() -> str:
+    """یک بررسیِ بکاپ؛ «skipped» / «done» / «failed» برمی‌گرداند (برای تست هم)."""
+    if not DAILY_BACKUP_ON:
+        return "skipped"
+    _tgstore_sync_target()
+    due = (time.time() - _last_backup_get()) >= DAILY_BACKUP_H * 3600
+    if not due:
+        return "skipped"
+    ok = await tgstore.force_flush()
+    if not ok:
+        print("[backup] بکاپِ روزانه نوشته نشد (مقصد تنظیم نشده؟)", flush=True)
+        return "failed"
+    _last_backup_set()
+    print("[backup] 💾 بکاپِ روزانه نوشته شد", flush=True)
+    try:
+        for aid in ADMIN_IDS:
+            await client.send_message(
+                int(aid),
+                f"💾 بکاپِ خودکارِ {int(DAILY_BACKUP_H)}ساعته انجام شد.\n"
+                + _backup_status_line())
+    except Exception:
+        pass
+    return "done"
 
 
 async def _userbot_keepalive_loop():
@@ -18302,7 +18525,22 @@ def _install_reply_mirror():
     client._log_mirror_patched = True
 
 
-async def _log_mirror(m):
+EDIT_MIRROR_DELAY = 6.0   # ثانیه — فقط «نسخهٔ نهاییِ» پیامِ ربات گزارش شود
+_EDIT_CACHE = {}          # message.id → آخرین متن (برای نمایشِ «قبل → بعد»)
+_EDIT_JOBS = {}           # پیام‌های ربات: تایمرِ «نسخهٔ نهایی»
+
+
+def _edit_cache_put(mid, txt):
+    try:
+        _EDIT_CACHE[int(mid)] = (txt or "")[:1500]
+        if len(_EDIT_CACHE) > 600:                 # قدیمی‌ها را دور بریز
+            for k in list(_EDIT_CACHE)[:200]:
+                _EDIT_CACHE.pop(k, None)
+    except Exception:
+        pass
+
+
+async def _log_mirror(m, edit=False):
     """یک نسخه از پیام (کاربر یا ربات) را در تاپیک گزارش می‌گذارد."""
     try:
         if not _transcript_on():
@@ -18335,10 +18573,25 @@ async def _log_mirror(m):
                 pass
             head = f"👤 {nm}" + (f" (@{un})" if un else "") + f" — {chat}"
         body = txt[:1200] if txt else "📎 رسانه بدون متن"
-        text = f"{head}\n{body}"
+        if edit:
+            _old = _EDIT_CACHE.get(int(getattr(m, "id", 0) or 0), "")
+            _edit_cache_put(getattr(m, "id", 0), txt)
+            if _old and _old.strip() == body.strip():
+                return                              # تغییری نبوده
+            if _old:
+                text = (f"✏️ **ویرایش شد** — {head}\n"
+                        f"🔙 قبل: {_old[:600]}\n"
+                        f"✅ حالا: {body[:600]}")
+            else:
+                text = f"✏️ **ویرایش شد** — {head}\n{body[:900]}"
+            head = ""                                # کارتِ اولیه لازم نیست
+        else:
+            _edit_cache_put(getattr(m, "id", 0), txt)
+        if not edit:
+            text = f"{head}\n{body}"
         kw = dict(reply_to=cfg.get("topic"), link_preview=False)
         # 🆕 بار اولِ هر کاربر: کارت کامل + عکس‌های پروفایل
-        if not getattr(m, "out", False):
+        if not getattr(m, "out", False) and not edit:
             try:
                 seen = _log_seen_load()
                 if str(chat) not in seen:
@@ -18363,7 +18616,7 @@ async def _log_mirror(m):
             except Exception as ex:
                 log.warning("first-card: %s", str(ex)[:100])
         res = None
-        if has_media:
+        if has_media and not edit:
             try:
                 res = await client.send_file(cfg["chat"], m.media,
                                              caption=text[:900], **kw)
@@ -18393,6 +18646,329 @@ async def _log_mirror_out(e):
     if e.message.id in _MIRRORED_IDS:      # نسخهٔ پیچیده‌شده قبلاً فرستاده
         return
     await _log_mirror(e.message)
+
+
+@client.on(events.MessageEdited(func=lambda e: e.is_private and not e.out))
+async def _log_mirror_edit_in(e):
+    """✏️ ویرایشِ پیامِ کاربر — اگر «گزارشِ ویرایش‌ها» روشن باشد، قبل/بعد می‌رود."""
+    if not feature_enabled("logedit"):
+        return
+    if e.sender_id in ADMIN_IDS:
+        return
+    await _log_mirror(e.message, edit=True)
+
+
+@client.on(events.MessageEdited(func=lambda e: e.is_private and e.out))
+async def _log_mirror_edit_out(e):
+    """🤖 ربات پیام‌هایش را زیاد ادیت می‌کند (لودینگ/درصد) — فقط «نسخهٔ نهایی» را می‌فرستیم.
+
+    هر ویرایش تایمرِ قبلی را کنسل می‌کند؛ ۶ ثانیه پس از آخرین ویرایش یک‌بار می‌رود.
+    """
+    if not feature_enabled("logedit"):
+        return
+    mid = int(getattr(e.message, "id", 0) or 0)
+    if not mid:
+        return
+    old_job = _EDIT_JOBS.pop(mid, None)
+    if old_job:
+        try:
+            old_job.cancel()
+        except Exception:
+            pass
+    msg = e.message
+
+    async def _later():
+        try:
+            await asyncio.sleep(EDIT_MIRROR_DELAY)
+            _EDIT_JOBS.pop(mid, None)
+            await _log_mirror(msg, edit=True)
+        except asyncio.CancelledError:
+            return
+        except Exception as ex:
+            log.warning("edit-mirror: %s", str(ex)[:100])
+
+    _EDIT_JOBS[mid] = asyncio.ensure_future(_later())
+
+
+# ═════════════ 🔎 بخشِ «بررسی» — آرشیوِ پیام‌های اکانت‌خوان (اختیاری) ═════════════
+# مدیر روشن می‌کند و انتخاب می‌کند کدام دسته‌ها ثبت شوند: پیوی / گروه / چنل / ربات
+REVIEW_FILE = Path("/tmp/review_cfg.json")
+RV_SCOPES = {"private": "👤 پیوی", "group": "👥 گروه",
+             "channel": "📢 چنل", "bot": "🤖 ربات"}
+RV_DIRS = {"in": "📥 دریافتی", "out": "📤 ارسال‌شده"}
+RV_DEFAULT = {"on": False,
+              "scopes": {"private": True, "group": False, "channel": False, "bot": False},
+              "dirs": {"in": True, "out": True},
+              "skip": [], "max_per_min": 90, "no_media": False}
+REVIEW_CFG = dict(RV_DEFAULT)
+_REV_RATE = {"min": "", "n": 0, "warn": 0.0}
+
+
+def _review_load():
+    global REVIEW_CFG
+    d = json.loads(json.dumps(RV_DEFAULT))          # کپیِ عمیق
+    try:
+        raw = json.loads(REVIEW_FILE.read_text(encoding="utf-8") or "{}")
+        if isinstance(raw, dict):
+            for k in ("on", "no_media"):
+                if k in raw:
+                    d[k] = bool(raw[k])
+            for k in ("scopes", "dirs"):
+                if isinstance(raw.get(k), dict):
+                    d[k].update({x: bool(v) for x, v in raw[k].items()
+                                 if x in d[k]})
+            if isinstance(raw.get("skip"), list):
+                d["skip"] = [int(x) for x in raw["skip"] if str(x).lstrip("-").isdigit()][:200]
+            if str(raw.get("max_per_min") or "").isdigit():
+                d["max_per_min"] = max(5, min(600, int(raw["max_per_min"])))
+    except Exception:
+        pass
+    REVIEW_CFG = d
+    return d
+
+
+def _review_save():
+    try:
+        tmp = REVIEW_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(REVIEW_CFG, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(REVIEW_FILE)
+    except Exception:
+        pass
+    try:
+        persist.mark_dirty()
+    except Exception:
+        pass
+
+
+def _review_ready():
+    """(آمادگی، دلیل) — هم پرچم، هم بخشِ گروه، هم اکانت‌خوان."""
+    if not REVIEW_CFG.get("on"):
+        return False, "خاموش است"
+    if not (GROUP_CFG.get("review") or {}).get("chat"):
+        return False, "بخش «بررسی» در گروه ثبت نشده (/setreview داخل تاپیکِ بررسی)"
+    if not (user_client and getattr(user_client, "is_connected", lambda: False)()):
+        return False, "اکانت‌خوان وصل نیست (/login)"
+    return True, ""
+
+
+def _review_rate_ok() -> bool:
+    now = time.time()
+    key = time.strftime("%H:%M")
+    if _REV_RATE["min"] != key:
+        _REV_RATE["min"] = key
+        _REV_RATE["n"] = 0
+    _REV_RATE["n"] += 1
+    return _REV_RATE["n"] <= int(REVIEW_CFG.get("max_per_min") or 90)
+
+
+def _review_text() -> str:
+    ok_, why = _review_ready()
+    sc = REVIEW_CFG.get("scopes") or {}
+    dr = REVIEW_CFG.get("dirs") or {}
+    cfg = GROUP_CFG.get("review") or {}
+    return ("🔎 **بخشِ بررسی — آرشیوِ پیام‌های اکانت‌خوان**\n\n"
+            f"وضعیت: {'✅ روشن' if ok_ else '⛔ ' + why}\n"
+            f"📍 مقصد: " + (f"گروه `{cfg.get('chat')}` · تاپیک `{cfg.get('topic')}`"
+                             if cfg.get("chat") else "ثبت نشده — داخل تاپیکِ «بررسی» بنویس `/setreview`") + "\n\n"
+            "**چه چیزهایی ثبت شود؟**\n"
+            + "\n".join(f"{'✅' if sc.get(k) else '⬜'} {v}" for k, v in RV_SCOPES.items())
+            + "\n\n**جهتِ پیام:**\n"
+            + "\n".join(f"{'✅' if dr.get(k) else '⬜'} {v}" for k, v in RV_DIRS.items())
+            + f"\n\n⏱ سقف: {_fa_num(REVIEW_CFG.get('max_per_min') or 90)} پیام در دقیقه"
+            + (f"\n📎 رسانه: ثبت نمی‌شود" if REVIEW_CFG.get("no_media") else "\n📎 رسانه: تا ۱۵ مگ ثبت می‌شود")
+            + (f"\n🚫 استثناها: {_fa_num(len(REVIEW_CFG.get('skip') or []))} چت" if REVIEW_CFG.get("skip") else "")
+            + "\n\nروی هر مورد بزن تا روشن/خاموش شود.")
+
+
+def _review_kb():
+    sc = REVIEW_CFG.get("scopes") or {}
+    dr = REVIEW_CFG.get("dirs") or {}
+    on = bool(REVIEW_CFG.get("on"))
+    rows = [[Button.inline(("🟢 روشن — خاموشش کن" if on else "⚪️ خاموش — روشنش کن"),
+                           b"rv:t:on")]]
+    rows.append([Button.inline(("✅ " if sc.get(k) else "⬜ ") + v, f"rv:s:{k}".encode())
+                 for k, v in list(RV_SCOPES.items())[:2]])
+    rows.append([Button.inline(("✅ " if sc.get(k) else "⬜ ") + v, f"rv:s:{k}".encode())
+                 for k, v in list(RV_SCOPES.items())[2:]])
+    rows.append([Button.inline(("✅ " if dr.get(k) else "⬜ ") + v, f"rv:d:{k}".encode())
+                 for k, v in RV_DIRS.items()])
+    rows.append([Button.inline(("🚫 رسانه خاموش" if REVIEW_CFG.get("no_media")
+                                else "📎 رسانه روشن"), b"rv:t:media"),
+                 Button.inline("🧪 تست", b"rv:test")])
+    rows.append([Button.inline("🔄 بازخوانی", b"rv:reload")])
+    return rows
+
+
+@client.on(events.NewMessage(pattern=r"^/review(?:\s+(\S+))?$"))
+async def cmd_review(e):
+    """🔎 پنلِ بخشِ بررسی (فقط مدیر، فقط پیوی)."""
+    if e.sender_id not in ADMIN_IDS or not e.is_private:
+        return
+    arg = (e.pattern_match.group(1) or "").strip().lower()
+    if arg in ("on", "off"):
+        REVIEW_CFG["on"] = (arg == "on")
+        _review_save()
+        ok_, why = _review_ready()
+        hint = "" if ok_ else f"\n\n⚠️ هنوز آماده نیست: {why}"
+        await e.reply(("🟢 بخشِ بررسی روشن شد." if arg == "on" else "⚪️ بخشِ بررسی خاموش شد.")
+                      + hint, buttons=_review_kb())
+        return
+    if arg == "test":
+        ok_, why = _review_ready()
+        if not ok_:
+            await e.reply(f"⚠️ {why}")
+            return
+        cfg = GROUP_CFG.get("review") or {}
+        try:
+            await client.send_message(int(cfg["chat"]),
+                                      "🧪 پیامِ آزمایشیِ بخشِ بررسی ✅\n"
+                                      "این خط یعنی مسیرِ ثبت سالم است.",
+                                      reply_to=cfg.get("topic"))
+            await e.reply("✅ پیامِ آزمایشی رفت.")
+        except Exception as ex:
+            await e.reply(f"❌ نشد: {str(ex)[:120]}")
+        return
+    await e.reply(_review_text(), buttons=_review_kb())
+
+
+@client.on(events.CallbackQuery(pattern=r"^rv:"))
+async def review_cb(e):
+    if e.sender_id not in ADMIN_IDS:
+        await e.answer("فقط مدیر.", alert=True)
+        return
+    parts = (e.data or b"").decode().split(":")
+    if len(parts) < 2:
+        await e.answer("؟")
+        return
+    kind = parts[1]
+    val = parts[2] if len(parts) > 2 else ""
+    if kind == "t":
+        if val == "on":
+            REVIEW_CFG["on"] = not REVIEW_CFG.get("on")
+        elif val == "media":
+            REVIEW_CFG["no_media"] = not REVIEW_CFG.get("no_media")
+        _review_save()
+    elif kind == "s" and val in RV_SCOPES:
+        REVIEW_CFG["scopes"][val] = not REVIEW_CFG["scopes"].get(val)
+        _review_save()
+    elif kind == "d" and val in RV_DIRS:
+        REVIEW_CFG["dirs"][val] = not REVIEW_CFG["dirs"].get(val)
+        _review_save()
+    elif kind == "reload":
+        _review_load()
+    elif kind == "test":
+        ok_, why = _review_ready()
+        if not ok_:
+            await e.answer(why, alert=True)
+            return
+        cfg = GROUP_CFG.get("review") or {}
+        try:
+            await client.send_message(int(cfg["chat"]),
+                                      "🧪 پیامِ آزمایشیِ بخشِ بررسی ✅", reply_to=cfg.get("topic"))
+            await e.answer("رفت ✅")
+        except Exception as ex:
+            await e.answer(f"نشد: {str(ex)[:80]}", alert=True)
+        return
+    ok_, why = _review_ready()
+    await e.answer("✅ روشن" if ok_ else f"⛔ {why}")
+    try:
+        await e.edit(_review_text(), buttons=_review_kb())
+    except Exception:
+        pass
+
+
+async def _review_mirror(e) -> bool:
+    """یک پیامِ اکانت‌خوان را در تاپیکِ «بررسی» ثبت می‌کند."""
+    try:
+        ok_, _why = _review_ready()
+        if not ok_:
+            return False
+        m = getattr(e, "message", None)
+        if m is None or getattr(m, "action", None):
+            return False
+        me = int(getattr(user_client, "_review_me", 0) or 0)
+        peer = int(getattr(e, "chat_id", 0) or 0)
+        if me and peer == me:                 # پیام‌های ذخیره‌شدهٔ خودم
+            return False
+        if peer in set(REVIEW_CFG.get("skip") or []):
+            return False
+        snd = None
+        is_bot = False
+        try:
+            snd = await e.get_sender()
+            is_bot = bool(getattr(snd, "bot", False))
+        except Exception:
+            pass
+        if is_bot:
+            cat = "bot"
+        elif getattr(e, "is_private", False):
+            cat = "private"
+        elif getattr(e, "is_channel", False):
+            cat = "channel"
+        else:
+            cat = "group"
+        if not (REVIEW_CFG.get("scopes") or {}).get(cat):
+            return False
+        d_ = "out" if getattr(e, "out", False) else "in"
+        if not (REVIEW_CFG.get("dirs") or {}).get(d_):
+            return False
+        if getattr(m, "ttl_seconds", None):
+            return False                      # پیامِ خودموشونده خوانده نمی‌شود
+        if not _review_rate_ok():
+            return False
+        arrow = "📤 ارسال‌شده" if d_ == "out" else "📥 دریافتی"
+        title = ""
+        try:
+            ch = await e.get_chat()
+            title = (getattr(ch, "title", None) or getattr(ch, "first_name", None) or "")
+            un = getattr(ch, "username", None)
+            if un:
+                title += f" (@{un})"
+        except Exception:
+            pass
+        who = ""
+        if snd is not None and not getattr(e, "is_private", False):
+            who = (getattr(snd, "first_name", None) or getattr(snd, "title", None) or "")
+            un2 = getattr(snd, "username", None)
+            if un2:
+                who += f" (@{un2})"
+        head = (f"{arrow} · {RV_SCOPES.get(cat, cat)} · 🕒 "
+                f"{time.strftime('%H:%M')}\n"
+                f"📍 {title or peer}" + (f"\n👤 {who}" if who else "")
+                + (f"\n🆔 `{peer}`" if ADMIN_IDS else ""))
+        body = (getattr(m, "raw_text", "") or "").strip()
+        cfg = GROUP_CFG.get("review") or {}
+        chat, topic = int(cfg.get("chat") or 0), cfg.get("topic")
+        kw = dict(reply_to=topic, link_preview=False)
+        media = getattr(m, "media", None)
+        if media and not REVIEW_CFG.get("no_media"):
+            size = int(getattr(getattr(m, "file", None), "size", 0) or 0)
+            if 0 < size <= 15 * 1024 * 1024:
+                cap = (head + ("\n─────────\n" + body[:700] if body else ""))[:1000]
+                try:
+                    await client.send_file(chat, media, caption=cap, **kw)
+                    return True
+                except Exception:
+                    pass
+            elif size > 15 * 1024 * 1024:
+                body = "📎 فایلِ بزرگ‌تر از ۱۵ مگ (ثبت نشد)\n" + body
+        text = head + ("\n─────────\n" + body[:1500] if body else "\n📎 بدون متن")
+        await client.send_message(chat, text[:3800], **kw)
+        return True
+    except Exception as ex:
+        log.warning("review-mirror: %s", str(ex)[:120])
+        return False
+
+
+async def _review_on_msg(e):
+    """هندلرِ اکانت‌خوان: هر پیامِ تازه (دریافتی/ارسالی) → بخشِ بررسی."""
+    await _review_mirror(e)
+
+
+async def _review_on_edit(e):
+    if not REVIEW_CFG.get("on"):
+        return
+    await _review_mirror(e)
 
 
 @client.on(events.NewMessage(func=lambda e: (not e.is_private) and (not e.out)))
@@ -18573,6 +19149,7 @@ def _smart_kb():
         [Button.inline("🧩 فرانسوی — متن، عکس، بازی", b"mt:home")],
         [Button.inline("🧠 حافظهٔ AI را پاک کن", b"sm:mem"),
          Button.inline("📝 گزارش مکالمه", b"sm:log")],
+        [Button.inline("🔎 بخشِ بررسی (آرشیو اکانت)", b"sm:review")],
         [Button.inline("🧿 ابزارهای دیگر (بی‌اکانت)", b"sm:open:more")],
         [Button.inline("📚 کاتالوگ ۲۱۰ قابلیت", b"ct:home")],
         [Button.inline("🛑 توقف همه", b"sm:stop")],
@@ -19120,6 +19697,12 @@ async def on_smart_cb(e):
         try:
             await e.edit("🧠 حافظهٔ هوش مصنوعی پاک شد.",
                          buttons=[[Button.inline("🔙 بازگشت", b"sm:home")]])
+        except Exception:
+            pass
+        return
+    if data == "review":
+        try:
+            await e.edit(_review_text(), buttons=_review_kb())
         except Exception:
             pass
         return
@@ -21466,6 +22049,7 @@ def _panel_kb(chat=0):
         [Button.inline(("⛔ " if c.get("flood_n") else "⬜ ") + "ضدفلود", b"gm:flood")],
         [Button.inline("🚫 کلمات ممنوع", b"gm:bad"), Button.inline("📊 آمار گروه", b"gm:stats")],
         [Button.inline("📢 تگ گروهی", b"gm:tagall"), Button.inline("🧹 پاک‌سازی ۵۰ پیام", b"gm:purge")],
+        [Button.inline("🖼 عکس و والپیپر (پیکف)", b"gm:pic")],
         [Button.inline("⚙️ اتوماسیون", b"ak:hub"), Button.inline("🔙 بستن", b"gm:close")],
     ]
 
@@ -21480,7 +22064,9 @@ def _panel_text(chat=0) -> str:
                                           "antidelete": "ضدحذف"}.get(k, k) for k in on) or "هیچ") +
             f"\nکلمات ممنوع: {len(bd)} مورد" +
             f"\nضدفلود: " + (f"{c['flood_n']} پیام در {c['flood_win']} ثانیه" if c.get("flood_n") else "خاموش") +
-            f"\nاخطار: سقف {c.get('warn_max')} → {c.get('warn_act')}"
+            f"\nاخطار: سقف {c.get('warn_max')} → {c.get('warn_act')}" +
+            ("\n🖼 عکس: /picf عبارت · والپیپر: /wall عبارت"
+             if feature_enabled("ai") else "\n🖼 عکس: خاموش (⚙️ قابلیت‌ها)") +
             "\n\nروی هر قفل بزن تا روشن/خاموش شود. ربات باید در گروه ادمین باشد.")
 
 
@@ -21550,6 +22136,46 @@ async def on_gm_cb(e):
             await e.edit(txt, buttons=[[Button.inline("🔙 برگشت", b"gm:back")]])
         except Exception:
             pass
+        return
+    if data == "pic":
+        presets = [("🚗 ماشین", "ماشین"), ("🌿 طبیعت", "طبیعت"),
+                   ("🐱 گربه", "گربه"), ("🌌 فضا", "فضا")]
+        txt = ("🖼 **عکس در گروه**\n\n"
+               "• `/picf عبارت` — ۴ عکسِ مرتبط با همان عبارت\n"
+               "• `/wall عبارت` — والپیپرِ HD با همان موضوع\n"
+               "• `/aiimg توصیف` — ساختِ عکسِ تازه با AI (رایگان)\n"
+               "• دکمهٔ «🔄 ۴ عکسِ دیگر» ادامهٔ همان جستجو را می‌آورد\n\n"
+               "مثال: `/picf ماشین` · `/picf غروب دریا` · `/wall انیمه`\n"
+               "هر نفر ۲ و هر گروه ۴ جستجو در دقیقه (ضدِ اسپم).\n\n"
+               "👇 یا یکی از موضوع‌های آماده را بزن:")
+        kb = []
+        row = []
+        for _i, (lbl, q_) in enumerate(presets):
+            row.append(Button.inline(lbl, f"gm:pico:{q_}".encode()))
+            if len(row) == 2:
+                kb.append(row); row = []
+        if row:
+            kb.append(row)
+        kb.append([Button.inline("🔙 برگشت", b"gm:back")])
+        try:
+            await e.edit(txt, buttons=kb)
+        except Exception:
+            pass
+        return
+    if data.startswith("pico:"):
+        q_ = data.split(":", 1)[1].strip()[:40]
+        okg, why = _pic_gate_group(e)
+        if not okg:
+            await e.answer(why or "الان نه", alert=True)
+            return
+        await e.answer(f"🖼 «{q_}»…")
+        try:
+            await _picf_run(chat, q_, 1, 4, status=e.message)
+        except Exception as ex:
+            try:
+                await e.message.edit(f"❌ {str(ex)[:120]}")
+            except Exception:
+                pass
         return
     if data == "back":
         try:
@@ -24844,7 +25470,9 @@ def _more_text() -> str:
             "• 🖼 فیلتر عکس — ۱۲ فیلتر روی عکس خودت\n"
             "• 🎨 تصویر با AI — توصیف بده، عکس بگیر (رایگان، بدون کلید)\n"
             "• 🙈 اسپویلر — متن یا عکس با یک کلیک دیده شود\n"
-            "• 🧸 پک استیکر — آرشیو استیکرها + ZIP\n"            "• 🎧 سانکلود — آهنگ/ست از soundcloud.com با MP3 320 یا کیفیت اصلی\n"
+            "• 🧸 پک استیکر — آرشیو استیکرها + ZIP\n"            "• 🖼 جستجوی عکس (/picf عبارت) و والپیپر (/wall عبارت) — رایگان\n"
+            "• 🎨 ساختِ عکس با AI (/aiimg توصیف) — رایگان، بدونِ کلید\n"
+            "• 🎧 سانکلود — آهنگ/ست از soundcloud.com با MP3 320 یا کیفیت اصلی\n"
             "• 🔒 فایل رمزدار — قفل و بازکردن با رمز\n"
             "• 🗂 آرشیو و هوشمند — جستجو، خلاصه، نوشتن\n"
             "• 🧠 حافظهٔ AI — پاک‌کردن گفتگو\n"
@@ -30443,6 +31071,7 @@ def main():
         pass
     # ۲) حافظه تلگرامی — اول با ربات، بعد با کمک اکانت‌خوان
     client.loop.run_until_complete(tgstore.init(client, ADMIN_IDS))
+    _tgstore_sync_target()          # 🎯 مقصدِ «ذخیره» را از group_cfg بده
     client.loop.run_until_complete(_restore_user_client())
     try:
         client.loop.run_until_complete(ub_sessions_restore())   # 👥 اکانتِ هر کاربر
@@ -30474,6 +31103,8 @@ def main():
     except Exception:
         pass
     load_group_cfg()
+    _tgstore_sync_target()           # 🎯 مقصدِ بکاپ (قبل از init حافظه لازم است)
+    _review_load()                   # 🔎 تنظیماتِ بخشِ بررسی
     _gm_load()                       # 🛡 قفل‌های گروه + ⚙️ اتوماسیون
     _dyn_load()                      # 🖼 پروفایل پویا
     _arch_load()                     # 🗂 آرشیو/دیجست
@@ -30524,6 +31155,10 @@ def main():
     client.loop.call_soon(lambda: asyncio.ensure_future(_gx_capsule_loop()))  # ⏳ کپسول زمان
     if USERBOT_ENABLED:
         client.loop.call_soon(lambda: asyncio.ensure_future(_userbot_keepalive_loop()))
+    try:
+        client.loop.call_soon(lambda: asyncio.ensure_future(_daily_backup_loop()))
+    except Exception:
+        pass
         client.loop.call_soon(lambda: asyncio.ensure_future(_userbot_announce_loop()))
         client.loop.call_soon(lambda: asyncio.ensure_future(_source_scan_loop()))
     if AGENT_ENABLED:

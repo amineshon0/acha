@@ -48,6 +48,8 @@ FILES = [
     "tgstore_msgid.json",    # شناسه پیام حافظه
     "tgstore_group_msgid.json",
     "group_cfg.json",        # تنظیمات گروه «مای ربات»
+    "review_cfg.json",       # 🔎 تنظیماتِ بخشِ بررسی (اکانت‌خوان)
+    "last_backup.json",      # 💾 زمانِ آخرین بکاپِ خودکار
     "toolskit.json",         # ابزارها: توکن تلگراف + تنظیمات
     "privacy.json",          # حریم خصوصی: بی‌اثر/مسدود/حذف خودکار
     "guard.json",            # نگهبان: اجازهٔ پیوی + عضویت اجباری
