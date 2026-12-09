@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.64.1"
+BOT_VERSION = "v25.87.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -114,6 +114,49 @@ def _runtime_flag_load():
         return json.loads(Path("/tmp/runtime_flags.json").read_text()) or {}
     except Exception:
         return {}
+
+
+# ══════════════════════════════════════════════════════════════════
+#  🕰 ساعتِ ایران — همهٔ ساعت‌های نمایشی به وقتِ تهران (UTC+3:30)
+# ══════════════════════════════════════════════════════════════════
+IR_TZ_NAME = (os.environ.get("IR_TZ") or "Asia/Tehran").strip()
+try:
+    from zoneinfo import ZoneInfo as _ZoneInfo
+    IR_TZ = _ZoneInfo(IR_TZ_NAME)
+except Exception:                      # بدونِ tzdata ⇒ آفستِ ثابتِ ایران
+    IR_TZ = None
+IR_OFFSET = 3 * 3600 + 30 * 60          # +03:30
+
+
+def _ir_dt(ts=None):
+    """datetime به وقتِ ایران (بدونِ وابستگی به tzdata)."""
+    ts = time.time() if ts is None else float(ts)
+    if IR_TZ is not None:
+        try:
+            return datetime.datetime.fromtimestamp(ts, IR_TZ)
+        except Exception:
+            pass
+    return datetime.utcfromtimestamp(ts + IR_OFFSET)
+
+
+def _ir_str(ts=None, fmt: str = "%Y-%m-%d %H:%M") -> str:
+    try:
+        return _ir_dt(ts).strftime(fmt)
+    except Exception:
+        return ""
+
+
+def _ir_hhmm(ts=None, fa: bool = True) -> str:
+    t = _ir_str(ts, "%H:%M")
+    return _fa_num(t) if fa else t
+
+
+def _ir_today() -> str:
+    return _ir_str(None, "%Y-%m-%d")
+
+
+def _ir_now_line() -> str:
+    return "🕰 الان به وقتِ ایران: " + _fa_num(_ir_str(None, "%Y-%m-%d · %H:%M"))
 
 
 def _runtime_flag_set(key: str, val):
@@ -2499,9 +2542,15 @@ _TOPIC_ALIASES = {
 
 @client.on(events.NewMessage(pattern=r"^/settopic(?:\s+(.+))?$"))
 async def cmd_settopic(e):
-    """ثبت بخش گروه از چت خصوصی: /settopic بخش [آیدی-گروه] شماره-تاپیک"""
-    if not e.is_private or e.sender_id not in ADMIN_IDS:
-        return
+    """ثبتِ بخشِ گروه — هم در پیوی، هم **داخلِ همان گروه/تاپیک**.
+
+    /settopic backup            ← داخلِ تاپیکِ ذخیره: همین‌جا ثبت می‌شود
+    /settopic backup 12         ← تاپیکِ ۱۲
+    /settopic backup -100123 12 ← گروه و تاپیکِ صریح (از پیوی)
+    """
+    if e.sender_id not in ADMIN_IDS:
+        return                      # غیرِمدیر: سکوت (قاعدهٔ همیشگی)
+    in_grp = not e.is_private
     arg = (e.pattern_match.group(1) or "").strip()
     if not arg:
         cur = "\n".join(
@@ -2519,6 +2568,9 @@ async def cmd_settopic(e):
             "• /settopic کم‌حجم 6 ← با اسم فارسی هم می‌شود\n"
             "• /settopic اطلاعیه -1004294781311 8 ← با آیدی گروه صریح\n"
             "• /settopic log 9 ← بخش «گزارش مکالمه» (یا داخل همان تاپیک: /setlog)\n\n"
+            "💡 **راحت‌ترین راه:** داخلِ همان تاپیکِ گروه بنویس "
+            "`/settopic backup` — خودش همین گروه و همین تاپیک را ثبت می‌کند "
+            "(قبلاً این حالت بی‌صدا رد می‌شد).\n\n"
             "شماره تاپیک را از دو جا می‌فهمی:\n"
             "۱) داخل گروه، در تاپیک مربوطه، /id بفرست (اگر ربات جواب داد)\n"
             "۲) روی پیامِ اولِ تاپیک راست‌کلیک/کپی لینک: t.me/c/آیدی‌گروه/شماره‌تاپیک\n\n"
@@ -2534,32 +2586,43 @@ async def cmd_settopic(e):
     labels = {"backup": "ذخیره", "compress": "کم‌حجم",
               "announce": "اطلاعیه", "media": "عکس‌های دانلودی", "review": "بررسی",
               "tag": "تگ", "log": "گزارش مکالمه"}
-    if len(parts) >= 3:
+    chat_id, topic = None, 0
+    nums = [x for x in parts[1:] if str(x).lstrip("-").isdigit()]
+    if len(parts) >= 3 and str(parts[1]).lstrip("-").isdigit():
         try:
             chat_id = int(parts[1])
             topic = int(parts[2])
         except ValueError:
             await e.reply("❌ فرمت: /settopic بخش آیدی-گروه شماره-تاپیک")
             return
-    elif len(parts) == 2:
-        try:
-            topic = int(parts[1])
-        except ValueError:
-            await e.reply("❌ شماره تاپیک عدد نیست.")
-            return
-        chat_id = None
+    elif in_grp:
+        # 🎯 داخلِ گروه: همین گروه، همین تاپیک (یا عددی که خودت دادی)
+        chat_id = int(e.chat_id)
+        topic = int(_topic_id_of(e) or 0)
+        if len(parts) == 2 and nums:
+            topic = int(nums[0])
+        if not topic:
+            topic = 0
+    elif len(parts) == 2 and nums:
+        topic = int(nums[0])
         for v in GROUP_CFG.values():
             if v and v.get("chat"):
                 chat_id = v["chat"]
                 break
         if chat_id is None:
             await e.reply("❌ هنوز هیچ بخشی ثبت نشده که آیدی گروه را داشته باشم.\n"
-                          "فرمت کامل بزن: /settopic بخش آیدی-گروه شماره-تاپیک\n"
-                          "(آیدی گروه از لینک تاپیک: t.me/c/آیدی/تاپیک → عدد وسط)")
+                          "یا داخلِ همان تاپیک بنویس `/settopic " + parts[0] + "` "
+                          "یا فرمت کامل بزن: /settopic بخش آیدی-گروه شماره-تاپیک")
             return
     else:
-        await e.reply("❌ فرمت: /settopic بخش شماره-تاپیک")
-        return
+        if in_grp:
+            chat_id = int(e.chat_id)
+            topic = int(_topic_id_of(e) or 0)
+        else:
+            await e.reply("❌ فرمت: /settopic بخش [شماره-تاپیک]\n"
+                          "💡 راحت‌ترین راه: داخلِ همان تاپیکِ گروه بنویس "
+                          "`/settopic " + parts[0] + "` — خودش همان‌جا را ثبت می‌کند.")
+            return
     GROUP_CFG[sec] = {"chat": chat_id, "topic": topic}
     save_group_cfg()
     if sec == "backup":
@@ -2567,7 +2630,8 @@ async def cmd_settopic(e):
         tgstore.mark_dirty()
     await e.reply(
         f"✅ بخش «{labels[sec]}» ثبت شد!\n"
-        f"💬 گروه: `{chat_id}` | 🗂 تاپیک: `{topic}`\n\n"
+        f"💬 گروه: `{chat_id}` | 🗂 تاپیک: "
+        + (f"`{topic}`" if topic else "بدونِ تاپیک (کلِ گروه)") + "\n\n"
         f"برای اطمینان، یک پیام آزمایشی همان‌جا می‌فرستم…")
     try:
         await client.send_message(chat_id, f"✅ بخش «{labels[sec]}» فعال شد (تست از /settopic)",
@@ -10453,19 +10517,61 @@ async def cmd_resetanten(e):
                   f"🔄 {n} پروکسی تازه از منبع متنی اومد؛ بقیه با اکانت‌خوان خودکار پر می‌شن.")
 
 
+BACKUP_TXT_LIMIT = 3600          # سقفِ امنِ متنِ یک پیام (تلگرام ۴۰۹۶)
+
+
+async def _backup_text_of(msg) -> str:
+    """متنِ بکاپ را از پیام یا از **فایلِ** بکاپ می‌خواند."""
+    txt = (getattr(msg, "text", None) or "")
+    if "DATA|" in txt:
+        return txt
+    doc = getattr(msg, "document", None) or getattr(msg, "media", None)
+    if doc:
+        try:
+            data = await msg.download_media(bytes)
+            if isinstance(data, (bytes, bytearray)) and data:
+                t2 = bytes(data).decode("utf-8", "replace")
+                if "DATA|" in t2 or t2.strip():
+                    return t2
+        except Exception as ex:
+            log.warning("backup-read-doc: %s", str(ex)[:120])
+    return txt
+
+
 @client.on(events.NewMessage(pattern=r"^/backup$"))
 async def cmd_backup(e):
+    """💾 بکاپ — اگر متن بلند بود، **فایل** می‌فرستد (نه خطای «پیام خیلی بلند»)."""
     if e.sender_id not in ADMIN_IDS:
         return
     try:
         payload = tgstore.export_payload()
-        await e.reply("💾 نسخه‌ی پشتیبان — برای بازگردانی، روی همین پیام ریپلای کن و بفرست:\n/restore",
-                      file=None) if False else None
-        await client.send_message(e.chat_id,
-                                  "💾 نسخه‌ی پشتیبان حافظه — برای بازگردانی روی این پیام ریپلای کن و /restore بفرست:\n\n" + payload)
-        await e.reply("✅ پشتیبان ساخته شد (پیام بالایی)")
     except Exception as ex:
-        await e.reply(f"❌ {str(ex)[:120]}")
+        await e.reply("❌ ساختنِ بکاپ ناموفق: " + f"{type(ex).__name__}: {str(ex)[:120]}")
+        return
+    head = ("💾 نسخهٔ پشتیبان حافظه\n"
+            "♻️ برای بازگردانی: روی همین پیام/فایل ریپلای کن و `/restore` بفرست.\n")
+    try:
+        if len(head) + len(payload) <= BACKUP_TXT_LIMIT + 300:
+            await client.send_message(e.chat_id, head + "\n" + payload,
+                                      link_preview=False)
+            await e.reply("✅ پشتیبان ساخته شد — %s کاراکتر · پیامِ بالایی.\n"
+                          "♻️ برای بازگردانی روی همان پیام ریپلای کن و `/restore` بفرست."
+                          % _fa_num(len(payload)))
+            return
+        # 📎 بلندتر از سقفِ تلگرام ⇒ فایل (هیچ‌وقت too long نمی‌شود)
+        path = "/tmp/bot_backup_%s.txt" % _ir_str(None, "%Y%m%d_%H%M")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(head + "\n" + payload)
+        cap = ("💾 نسخهٔ پشتیبان حافظه — %s کاراکتر\n"
+               "♻️ برای بازگردانی: روی **همین فایل** ریپلای کن و `/restore` بفرست."
+               % _fa_num(len(payload)))
+        await client.send_file(e.chat_id, path, caption=cap, force_document=True)
+        await e.reply("✅ پشتیبان ساخته شد و به‌صورت **فایل** فرستاده شد (%s کاراکتر).\n"
+                      "ℹ️ چرا فایل؟ متنِ بلندتر از ۴۰۹۶ کاراکتر را تلگرام قبول نمی‌کند؛ "
+                      "قبلاً همان‌جا «Message was too long» می‌داد و بکاپ نمی‌رسید."
+                      % _fa_num(len(payload)))
+    except Exception as ex:
+        await e.reply(f"❌ ارسالِ بکاپ ناموفق: {type(ex).__name__}: {str(ex)[:150]}")
 
 
 def _restore_report(info: dict, first: int, merged: int, rep: str) -> str:
@@ -10868,6 +10974,13 @@ async def cmd_restore_merge(e):
     if e.sender_id not in ADMIN_IDS:
         return
     rep_msg = await e.get_reply_message()
+    if rep_msg:
+        _bt = await _backup_text_of(rep_msg)
+        if _bt:
+            try:
+                rep_msg.text = _bt
+            except Exception:
+                pass
     if not rep_msg or "DATA|" not in (rep_msg.text or ""):
         await e.reply("روی پیامِ «🗂 داده‌های ربات» **ریپلای** کن و بعد بفرست:\n"
                       "• `/restore` — بازگردانی معمولی\n"
@@ -10884,6 +10997,13 @@ async def cmd_restore(e):
     if e.sender_id not in ADMIN_IDS:
         return
     reply = await e.get_reply_message()
+    if reply:
+        _bt = await _backup_text_of(reply)
+        if _bt:
+            try:
+                reply.text = _bt
+            except Exception:
+                pass
     if not reply or "DATA|" not in (reply.text or ""):
         await e.reply("روی پیامِ «💾 نسخه‌ی پشتیبان» ریپلای کن و بعد /restore بفرست.")
         return
@@ -11151,6 +11271,443 @@ def _recov_kb():
             [Button.inline("🔙 برگشت به مدیریت", b"a:home")]]
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  👤 «کاربر متصل» — یک بخشِ شیشه‌ای در پنلِ ادمین برای همهٔ کارهای اکانت‌ها
+#  بررسیِ کاربر · ریویو · لاگ روشن/خاموش · اکانت‌خوان (acc) · بررسیِ گذشته
+#  هم با دکمه، هم با دستور (/uc).
+# ══════════════════════════════════════════════════════════════════════════
+UC_GRPS = {}          # uid → {"list": [...], "ts": ...}   گروه‌های همان اکانت
+UC_GRP_MAX = 60       # سقفِ نمایش/ذخیرهٔ گروه‌ها
+
+
+def _rv_ask_text() -> str:
+    """متنِ اجازه‌گیری: گروه‌ها و ربات‌ها — هر دو پیش‌فرض خاموش."""
+    sc = REVIEW_CFG.get("scopes") or {}
+    return ("🔎 **قبل از روشن‌شدن، اجازه بده**\n\n"
+            "این دو مورد **پیش‌فرض خاموش**‌اند و فقط با اجازهٔ خودت روشن می‌شوند:\n\n"
+            "👥 **گروه‌ها** — " + ("✅ روشن" if sc.get("group") else "⬜ خاموش") + "\n"
+            "   هر پیامی که اکانتِ متصل در گروه‌ها می‌بیند/می‌فرستد.\n"
+            "🤖 **ربات‌ها** — " + ("✅ روشن" if sc.get("bot") else "⬜ خاموش") + "\n"
+            "   پیام‌های ربات‌ها (پیوی و گروه) با همان رسانه‌شان.\n\n"
+            "👤 پیویِ آدم‌ها همیشه جداست و به این دو کاری ندارد.\n"
+            "📎 رسانه‌ها (عکس/ویدیو/ویس/فایل) در همان تاپیک فرستاده می‌شوند، نه فقط متن.\n\n"
+            + _ir_now_line())
+
+
+def _rv_ask_kb() -> list:
+    return [[Button.inline("👥 گروه‌ها را روشن کن", b"rv:t:on:grp")],
+            [Button.inline("🤖 ربات‌ها را روشن کن", b"rv:t:on:bot")],
+            [Button.inline("✅ هر دو را روشن کن", b"rv:t:on:both")],
+            [Button.inline("⬜ هیچ‌کدام — فقط پیوی", b"rv:t:on:nogrp")],
+            [Button.inline("✖ لغو", b"rv:reload")]]
+
+
+def _uc_admin_guard(uid) -> bool:
+    try:
+        return int(uid) in ADMIN_IDS
+    except Exception:
+        return False
+
+
+def _uc_users() -> list:
+    """[(uid, label)] — همهٔ کاربرانِ غیرِمدیر که اکانتشان وصل است."""
+    out, seen = [], set()
+    for src, icon in ((UB_CLIENTS, "🔗"), (sd_clients, "📸")):
+        for _u, _c in list(src.items()):
+            try:
+                u = int(_u)
+            except Exception:
+                continue
+            if u in seen or u in ADMIN_IDS:
+                continue
+            seen.add(u)
+            try:
+                lbl = _ub_label(u)
+            except Exception:
+                lbl = f"`{u}`"
+            out.append((u, icon + " " + str(lbl)))
+    return out
+
+
+def _uc_client(uid):
+    """کلاینتِ واقعیِ یک کاربرِ متصل (یا اکانت‌خوان برای uid=0)."""
+    try:
+        uid = int(uid)
+    except Exception:
+        return None
+    if uid == 0:
+        return _rev_real(user_client)
+    for src in (UB_CLIENTS, sd_clients):
+        c = src.get(uid)
+        if c is None:
+            c = src.get(str(uid))
+        if c is not None:
+            r = _rev_real(c)
+            if r is not None:
+                return r
+    return None
+
+
+async def _uc_fetch_groups(uid) -> list:
+    """گروه‌هایی که این اکانت عضوِ آن‌هاست (فقط گروه/سوپرگروه)."""
+    c = _uc_client(uid)
+    if c is None:
+        return []
+    out = []
+    try:
+        async for d in c.iter_dialogs(limit=None):
+            ent = getattr(d, "entity", None)
+            if ent is None:
+                continue
+            is_grp = bool(getattr(d, "is_group", False))
+            is_super = bool(getattr(d, "is_channel", False)) and bool(
+                getattr(ent, "megagroup", False))
+            if not (is_grp or is_super):
+                continue
+            try:
+                gid = int(ent.id)
+            except Exception:
+                continue
+            out.append({"id": gid, "title": str(getattr(ent, "title", "") or gid),
+                        "super": is_super})
+    except Exception as ex:
+        log.warning("uc-groups(%s): %s", uid, str(ex)[:120])
+    out.sort(key=lambda x: x["title"])
+    return out[:UC_GRP_MAX]
+
+
+def _uc_state_line() -> str:
+    ok_, why = _review_ready()
+    grp = bool((REVIEW_CFG.get("scopes") or {}).get("group"))
+    try:
+        uc_ok = bool(user_client and user_client.is_connected())
+    except Exception:
+        uc_ok = False
+    return ("👁 اکانت‌خوان: " + ("✅ وصل" if uc_ok else "⛔ قطع (/login)") + "\n"
+            + "🔗 کاربرانِ متصل: " + _fa_num(len(_uc_users())) + " اکانت\n"
+            + "🔎 بررسی: " + ("✅ روشن" if ok_ else "⛔ " + why) + "\n"
+            + "👥 پیام‌های گروه‌ها: " + ("✅ زنده" if grp else "⬜ خاموش (پیش‌فرض)") + "\n"
+            + "🤖 پیام‌های ربات‌ها: " + ("✅ زنده" if (REVIEW_CFG.get("scopes") or {}).get("bot")
+                                        else "⬜ خاموش (پیش‌فرض)") + "\n"
+            + "🗣 لاگ (بازتاب مکالمه): " + ("✅ روشن" if _transcript_on() else "⬜ خاموش") + "\n"
+            + _rv_stat_line())
+
+
+def _uc_text() -> str:
+    return ("👤 **کاربر متصل — مرکزِ بررسیِ اکانت‌ها**\n\n"
+            + _uc_state_line() + "\n\n"
+            + _ir_now_line() + "\n\n"
+            "**هر دستور، یک بخش با دکمه** (لازم نیست چیزی تایپ کنی):\n"
+            "`/acc`  → 🗂 بررسیِ اکانت‌ها (مخاطبین / سیو مسیج)\n"
+            "`/log`  → 🗣 لاگ: وضعیت · روشن · خاموش\n"
+            "`/log on`   → 🟢 روشن‌کردنِ بازتابِ مکالمه\n"
+            "`/log off`  → ⚪️ خاموش‌کردنِ بازتابِ مکالمه\n"
+            "`/review`   → 🔎 ریویو: پنلِ آرشیو + روشن/خاموش\n"
+            "`/uc`   → همین صفحه\n\n"
+            "➕ دکمه‌های اضافه: **بررسیِ کاربر** (گذشته‌اش در گروه‌ها) و "
+            "**گروه‌های اکانت‌خوان**.")
+
+
+def _uc_kb() -> list:
+    lg = _transcript_on()
+    rv = bool(REVIEW_CFG.get("on"))
+    return [
+        # 🗂 /acc
+        [Button.inline("🗂 acc — بررسیِ اکانت‌ها (مخاطبین/سیو مسیج)", b"uc:acc")],
+        # 🗣 /log  +  /log on  +  /log off
+        [Button.inline(("🗣 لاگ — پنل (" + ("✅ روشن" if lg else "⬜ خاموش") + ")"),
+                       b"uc:log")],
+        [Button.inline("🟢 /log on", b"uc:log:on"),
+         Button.inline("⚪️ /log off", b"uc:log:off"),
+         Button.inline("📊 وضعیت", b"uc:log:st")],
+        # 🔎 /review
+        [Button.inline(("🔎 ریویو — پنل (" + ("✅ روشن" if rv else "⬜ خاموش") + ")"),
+                       b"uc:rev")],
+        [Button.inline("🟢 /review on", b"uc:rv:on"),
+         Button.inline("⚪️ /review off", b"uc:rv:off"),
+         Button.inline("📊 وضعیت", b"uc:chk")],
+        # ➕ اضافه‌ها
+        [Button.inline("👤 بررسیِ کاربر (گروه‌هایش)", b"uc:users")],
+        [Button.inline("🏘 گروه‌های اکانت‌خوان من", b"uc:g:0"),
+         Button.inline("👥 گروه‌ها: " + ("✅" if (REVIEW_CFG.get("scopes") or {}).get("group")
+                                         else "⬜"), b"uc:grp")],
+        [Button.inline("🔄 بازخوانی", b"uc:home")],
+    ]
+
+
+def _uc_log_text() -> str:
+    """پنلِ `/log` — همان چیزی که دستورِ بی‌آرگومان نشان می‌دهد."""
+    cfg = GROUP_CFG.get("log") or {}
+    where = (f"گروه `{cfg.get('chat')}` · تاپیک `{cfg.get('topic')}`" if cfg.get("chat")
+             else "❗ هنوز ثبت نشده — داخل تاپیکِ گزارش `/setlog` را بزن")
+    return ("🗣 **لاگ — بازتابِ مکالمه**\n\n"
+            f"وضعیت: {'✅ روشن' if _transcript_on() else '⚪️ خاموش'}\n"
+            f"📍 مقصد: {where}\n\n"
+            "با روشن‌بودن، هر پیامِ کاربر و پاسخِ ربات یک نسخه در بخشِ «گزارش» می‌گیرد.\n"
+            "🔐 کارت که تمام شد خاموشش کن.\n\n"
+            + _ir_now_line())
+
+
+def _uc_log_kb() -> list:
+    lg = _transcript_on()
+    return [[Button.inline(("🟢 روشن" if not lg else "✅ روشن (همین حالا)"), b"uc:log:on"),
+             Button.inline(("⚪️ خاموش" if lg else "⬜ خاموش (همین حالا)"), b"uc:log:off")],
+            [Button.inline("📊 وضعیت", b"uc:log:st")],
+            [Button.inline("🔙 برگشت", b"uc:home")]]
+
+
+def _uc_users_kb() -> list:
+    rows = []
+    for u, lbl in _uc_users()[:10]:
+        rows.append([Button.inline("👤 " + lbl[:48], f"uc:u:{u}".encode())])
+    if not rows:
+        rows.append([Button.inline("⛔ هیچ کاربرِ غیرِمدیری اکانتش وصل نیست", b"uc:home")])
+    rows.append([Button.inline("🏘 گروه‌های اکانت‌خوانِ خودم", b"uc:g:0")])
+    rows.append([Button.inline("🔙 برگشت", b"uc:home")])
+    return rows
+
+
+async def _uc_send(e, txt, kb=None):
+    try:
+        await e.edit(str(txt)[:3900], buttons=kb)
+    except Exception:
+        try:
+            await client.send_message(e.chat_id, str(txt)[:3900], buttons=kb)
+        except Exception:
+            pass
+
+
+def _uc_groups_kb(uid, page: int = 0) -> list:
+    items = (UC_GRPS.get(int(uid)) or {}).get("list") or []
+    per = 8
+    part = items[page * per:(page + 1) * per]
+    rows = []
+    for i, g in enumerate(part):
+        idx = page * per + i
+        rows.append([Button.inline(("🏘 " + g["title"])[:52],
+                                   f"uc:h:{uid}:{idx}".encode())])
+    nav = []
+    if page > 0:
+        nav.append(Button.inline("⬅️ صفحهٔ قبل", f"uc:g:{uid}:{page - 1}".encode()))
+    if (page + 1) * per < len(items):
+        nav.append(Button.inline("صفحهٔ بعد ➡️", f"uc:g:{uid}:{page + 1}".encode()))
+    if nav:
+        rows.append(nav)
+    rows.append([Button.inline("🔄 به‌روزکردن فهرست", f"uc:g:{uid}:x".encode())])
+    rows.append([Button.inline("🔙 برگشت", b"uc:users")])
+    return rows
+
+
+async def _uc_groups_panel(e, uid, page: int = 0):
+    who = "اکانت‌خوانِ خودت" if int(uid) == 0 else f"کاربر `{uid}`"
+    if int(uid) not in UC_GRPS or page == -1:
+        await _uc_send(e, f"⏳ دارم گروه‌های {who} را می‌خوانم…", None)
+        lst = await _uc_fetch_groups(uid)
+        UC_GRPS[int(uid)] = {"list": lst, "ts": time.time()}
+        page = 0
+    items = (UC_GRPS.get(int(uid)) or {}).get("list") or []
+    txt = (f"🏘 **گروه‌های {who}**\n\n"
+           f"📊 {_fa_num(len(items))} گروه (سقفِ {_fa_num(UC_GRP_MAX)})\n"
+           "روی هر گروه بزن تا **گذشتهٔ همان گروه** (ZIP + HTML) آماده شود.\n\n"
+           + _ir_now_line())
+    if not items:
+        txt += ("\n\n⚠️ گروهی پیدا نشد — یا اکانت وصل نیست، یا در گروهی عضو نیست،"
+                " یا تلگرام اجازهٔ خواندنِ دیالوگ‌ها را نداد.")
+    await _uc_send(e, txt, _uc_groups_kb(uid, page))
+
+
+@client.on(events.CallbackQuery(pattern=r"^uc:"))
+async def on_uc_cb(e):
+    if e.sender_id not in ADMIN_IDS:
+        await e.answer("فقط مدیر.", alert=True)
+        return
+    data = (e.data or b"").decode()[3:]
+    parts = data.split(":")
+    try:
+        await e.answer()
+    except Exception:
+        pass
+    if data in ("", "home"):
+        await _uc_send(e, _uc_text(), _uc_kb())
+        return
+    if data == "users":
+        await _uc_send(e, "👤 **کدام کاربر؟**\n\n"
+                          "اکانتش وصل است و از اینجا گذشته‌اش را در گروه‌ها می‌بینیم.\n\n"
+                          + _ir_now_line(), _uc_users_kb())
+        return
+    if data == "rev":
+        try:
+            _review_attach_all()
+        except Exception:
+            pass
+        await _uc_send(e, _review_text(), _review_kb())
+        return
+    if data == "chk":
+        ok_, why = _review_ready()
+        cfg = GROUP_CFG.get("review") or {}
+        txt = ("📊 **بررسی — وضعیت**\n\n"
+               + ("✅ مسیرِ ثبت سالم است.\n" if ok_ else "⛔ " + why + "\n")
+               + "📍 مقصد: " + (f"`{cfg.get('chat')}` · تاپیک `{cfg.get('topic')}`"
+                                 if cfg.get("chat") else "ثبت نشده") + "\n"
+               + "🔌 کلاینت‌ها: " + str(_review_counts()) + "\n"
+               + _rv_stat_line() + "\n\n" + _ir_now_line())
+        kb = [[Button.inline("🧪 پیامِ آزمایشی", b"rv:test"),
+               Button.inline("🔄 بازخوانی", b"uc:chk")],
+              [Button.inline("🔙 برگشت", b"uc:home")]]
+        await _uc_send(e, txt, kb)
+        return
+    if data == "log":
+        await _uc_send(e, _uc_log_text(), _uc_log_kb())
+        return
+    if data.startswith("log:"):
+        global TRANSCRIPT_ON
+        what = data.split(":", 1)[1]
+        if what == "on":
+            TRANSCRIPT_ON = True
+            _runtime_flag_set("transcript", True)
+        elif what == "off":
+            TRANSCRIPT_ON = False
+            _runtime_flag_set("transcript", False)
+        head = {"on": "🟢 **لاگ روشن شد** — معادلِ `/log on`",
+                "off": "⚪️ **لاگ خاموش شد** — معادلِ `/log off`",
+                "st": "📊 **وضعیتِ لاگ** — معادلِ `/log`"}.get(what, "")
+        await _uc_send(e, (head + "\n\n" if head else "") + _uc_log_text(), _uc_log_kb())
+        return
+    if data == "acc":
+        # 🗂 همان چیزی که /acc می‌آورد — با دکمه‌های خودش
+        try:
+            await e.edit(_acc_text_home(), buttons=_acc_kb_home())
+        except Exception:
+            try:
+                await client.send_message(e.chat_id, _acc_text_home(),
+                                          buttons=_acc_kb_home())
+            except Exception as ex:
+                log.warning("uc-acc: %s", str(ex)[:120])
+        return
+    if data.startswith("rv:"):
+        what = data.split(":", 1)[1]
+        if what == "on":
+            sc0 = REVIEW_CFG.get("scopes") or {}
+            if not sc0.get("group") or not sc0.get("bot"):
+                await _uc_send(e, _rv_ask_text(), _rv_ask_kb())
+                return
+            REVIEW_CFG["on"] = True
+            _review_save()
+            try:
+                _review_attach_all()
+            except Exception:
+                pass
+        elif what == "off":
+            REVIEW_CFG["on"] = False
+            _review_save()
+        await _uc_send(e, "🔎 " + ("**ریویو روشن شد** — معادلِ `/review on`"
+                                   if what == "on" else "**ریویو خاموش شد** — معادلِ `/review off`")
+                       + "\n\n" + _review_text(), _review_kb())
+        return
+    if data == "grp":
+        await e.edit("👥 **پیام‌های گروه‌ها**\n\n"
+                     "الان: " + ("✅ زنده" if (REVIEW_CFG.get("scopes") or {}).get("group")
+                                 else "⬜ خاموش (پیش‌فرض)") + "\n\n"
+                     "با روشن‌کردن، پیام‌های گروه‌های اکانتِ متصل هم در تاپیکِ «بررسی» آرشیو می‌شود.\n"
+                     + _ir_now_line(),
+                     buttons=[[Button.inline("✅ روشن کن (اجازه دادم)", b"rv:t:on:grp")],
+                              [Button.inline("⬜ خاموش کن", b"rv:t:on:nogrp")],
+                              [Button.inline("🔙 برگشت", b"uc:home")]])
+        return
+    if parts[0] == "u" and len(parts) > 1:
+        try:
+            uid = int(parts[1])
+        except Exception:
+            return
+        lbl = "اکانت‌خوانِ خودت" if uid == 0 else f"`{uid}`"
+        try:
+            lbl = _ub_label(uid) if uid else "اکانت‌خوانِ خودت"
+        except Exception:
+            pass
+        conn = "✅ وصل" if _uc_client(uid) is not None else "⛔ قطع"
+        txt = (f"👤 **{lbl}**\n\n🔌 {conn}\n\n"
+               "چه کاری می‌خواهی؟\n"
+               "• 🏘 **گروه‌هایش** — گذشتهٔ او در هر گروهی که عضو است\n"
+               "• 💾 **سیو مسیج** — همهٔ پیام‌های خودش\n"
+               "• 👥 **مخاطبین** — با عکس (کدِ `/code`)\n\n" + _ir_now_line())
+        kb = [[Button.inline("🏘 گروه‌هایش (گذشته)", f"uc:g:{uid}".encode())],
+              [Button.inline("💾 سیو مسیج", f"uc:s:{uid}".encode()),
+               Button.inline("👥 مخاطبین", f"uc:c:{uid}".encode())],
+              [Button.inline("🔙 برگشت", b"uc:users")]]
+        await _uc_send(e, txt, kb)
+        return
+    if parts[0] == "g" and len(parts) > 1:
+        try:
+            uid = int(parts[1])
+        except Exception:
+            return
+        page = parts[2] if len(parts) > 2 else "0"
+        await _uc_groups_panel(e, uid, -1 if page == "x" else int(page or 0))
+        return
+    if parts[0] == "h" and len(parts) > 2:
+        try:
+            uid, idx = int(parts[1]), int(parts[2])
+        except Exception:
+            return
+        items = (UC_GRPS.get(uid) or {}).get("list") or []
+        if idx >= len(items):
+            await _uc_send(e, "⛔ این گروه در فهرست نیست — «🔄 به‌روزکردن» را بزن.",
+                           [[Button.inline("🔙 برگشت", f"uc:g:{uid}".encode())]])
+            return
+        g = items[idx]
+        c = _uc_client(uid)
+        if c is None:
+            await _uc_send(e, "⛔ اکانت وصل نیست — اول `/login` یا اتصالِ کاربر.",
+                           [[Button.inline("🔙 برگشت", b"uc:home")]])
+            return
+        await _uc_send(e, (f"⏳ گذشتهٔ «{g['title']}» را آماده می‌کنم…\n"
+                           "ZIP + HTML در پیوی می‌فرستم (سیو مسیج هم می‌شود).\n"
+                           + _ir_now_line()), None)
+        try:
+            asyncio.create_task(_acc_history_job(
+                uid if uid else _acc_admin(), c, "month",
+                int(ACC_CFG.get("max_mb") or 50), peer=g["id"], title=g["title"]))
+        except Exception as ex:
+            log.warning("uc-hist: %s", str(ex)[:120])
+        return
+    if parts[0] in ("s", "c") and len(parts) > 1:
+        try:
+            uid = int(parts[1])
+        except Exception:
+            return
+        c = _uc_client(uid)
+        if c is None:
+            await _uc_send(e, "⛔ اکانت وصل نیست.", [[Button.inline("🔙 برگشت", b"uc:home")]])
+            return
+        if parts[0] == "s":
+            await _uc_send(e, "⏳ سیو مسیج را می‌سازم…", None)
+            try:
+                asyncio.create_task(_acc_history_job(
+                    uid if uid else _acc_admin(), c, "month",
+                    int(ACC_CFG.get("max_mb") or 50), peer="me"))
+            except Exception as ex:
+                log.warning("uc-saved: %s", str(ex)[:120])
+        else:
+            await _uc_send(e, "⏳ مخاطبین را می‌خوانم…", None)
+            try:
+                asyncio.create_task(_acc_contacts_job(
+                    uid if uid else _acc_admin(), c, with_photo=True,
+                    fraction=1.0))
+            except Exception as ex:
+                log.warning("uc-contacts: %s", str(ex)[:120])
+        return
+    await _uc_send(e, _uc_text(), _uc_kb())
+
+
+@client.on(events.NewMessage(pattern=r"^/(?:uc|کاربر)$"))
+async def cmd_uc(e):
+    """👤 بخشِ «کاربر متصل» — معادلِ دکمه‌ها، با دستور."""
+    if e.sender_id not in ADMIN_IDS or not e.is_private:
+        return
+    await note_user(e)
+    await e.reply(_uc_text(), buttons=_uc_kb(), link_preview=False)
+
+
 def _admin_kb():
     return [
         [Button.inline("✉️ پیام به یک کاربر", b"pm:open")],
@@ -11158,6 +11715,8 @@ def _admin_kb():
         [Button.inline("🔑 اشتراک‌ها و مجوزها", b"a:sub")],
         [Button.inline("💬 صندوق پشتیبانی", b"a:support")],
         [Button.inline("👥 کاربران", b"a:users")],
+        [Button.inline("👤 کاربر متصل — بررسی/ریویو/لاگ/acc", b"uc:home")],
+        [Button.inline("🗂 بررسیِ اکانت‌ها (مخاطبین / سیو مسیج)", b"ar:home")],
         [Button.inline("👑 طلایی — جستجو/فعال‌سازی", b"a:gold")],
         [Button.inline("⚙️ قابلیت‌های روشن/خاموش", b"a:feat")],
         [Button.inline("🚫 برق کاشان: مسدود" if not BARGH_BLOCKED
@@ -16680,6 +17239,11 @@ def ub_register(uid, uc, me=None):
             (lambda ev, _u=uid: _ub_user_event(_u, ev)), events.NewMessage(outgoing=True))
     except Exception:
         pass
+    try:
+        _review_attach(uc, owner=uid)          # 🔎 آرشیوِ پیام‌های این کاربر
+        asyncio.ensure_future(_review_set_me(uc))
+    except Exception:
+        pass
     return m
 
 
@@ -16688,6 +17252,10 @@ def ub_unregister(uid, drop_session=True):
     uc = UB_CLIENTS.pop(uid, None)
     UB_META.pop(uid, None)
     UBCFGS.pop(uid, None)
+    try:
+        _REV_CLIENTS.pop(int(uid), None)
+    except Exception:
+        pass
     try:
         if uc:
             asyncio.ensure_future(uc.disconnect())
@@ -17542,6 +18110,11 @@ def _mk_sd_media_handler(owner_id, uc):
 
 async def _start_sd_client(owner_id, uc):
     sd_clients[owner_id] = uc
+    try:
+        _review_attach(uc, owner=int(owner_id))      # 🔎 آرشیوِ پیام‌های این کاربر
+        asyncio.ensure_future(_review_set_me(uc))
+    except Exception:
+        pass
     uc.add_event_handler(
         _mk_sd_media_handler(owner_id, uc),
         events.NewMessage(incoming=True, func=lambda e: (
@@ -18034,6 +18607,12 @@ async def _userbot_connection_keeper():
                     return
         except Exception as e:
             log.warning("userbot keeper: %s", str(e)[:80])
+        try:
+            if REVIEW_CFG.get("on") or REVIEW_CFG.get("users"):
+                _review_attach_all()
+            _acc_restore()
+        except Exception:
+            pass
         await asyncio.sleep(10)
 
 
@@ -18120,13 +18699,22 @@ async def _start_user_watcher(uc):
     asyncio.ensure_future(_userbot_media_poll())
 
 
-def _review_attach(uc):
+def _review_attach(uc, owner=None):
     """هندلرهای بخشِ بررسی را به اکانت‌خوان وصل می‌کند (یک‌بار)."""
-    if uc is None or getattr(uc, "_review_attached", False):
+    if uc is None:
         return
     try:
-        uc.add_event_handler(_review_on_msg, events.NewMessage())
-        uc.add_event_handler(_review_on_edit, events.MessageEdited())
+        uc._review_owner = owner
+        _REV_CLIENTS["admin" if owner is None else int(owner)] = uc
+    except Exception:
+        pass
+    if getattr(uc, "_review_attached", False):
+        return
+    try:
+        uc.add_event_handler(
+            (lambda ev, _c=uc, _o=owner: _review_on_msg(ev, _c, _o)), events.NewMessage())
+        uc.add_event_handler(
+            (lambda ev, _c=uc, _o=owner: _review_on_edit(ev, _c, _o)), events.MessageEdited())
         uc._review_attached = True
         globals()["REVIEW_ATTACHED"] = True
         print("[review] هندلرِ بخشِ بررسی به اکانت‌خوان وصل شد ✅", flush=True)
@@ -18136,10 +18724,16 @@ def _review_attach(uc):
 
 async def _review_set_me(uc=None):
     try:
-        uc = uc or user_client
+        uc = _rev_real(uc or user_client)
+        if uc is None:
+            return
         me = await uc.get_me()
         uc._review_me = int(getattr(me, "id", 0) or 0)
         globals()["REVIEW_ME"] = uc._review_me
+        nm = (getattr(me, "first_name", "") or getattr(me, "title", "") or "").strip()
+        un = getattr(me, "username", None)
+        uc._review_label = (f"{nm or 'کاربر'}" + (f" (@{un})" if un else "")
+                            + f" · `{uc._review_me}`")
     except Exception:
         pass
 
@@ -18229,20 +18823,20 @@ async def _startup_report():
             return
         await client.send_message(
             int(next(iter(ADMIN_IDS))),
-            f"🤖 ربات روشن شد ({BOT_VERSION}) — روشن‌شدن دستی 🖐\n"
+            f"🤖 ربات روشن شد ({BOT_VERSION}) — {_startup_reason()}\n"
             f"🎬 ffmpeg: {'✅ آماده' if FFMPEG_OK else '❌ ندارد!'}\n"
             f"📦 ماژول‌ها: ytube {yt_ver} | aichat {ai_ver} | insta {ig_ver}\n"
             f"🧠 هوش مصنوعی: {ai_line}\n{ub}\n"
             f"💾 مخزن اسپیس: {repo}\n"
             f"💾 حافظه تلگرامی: {'✅' if st_['msg_found'] else '❌'}"
             f" — منبع: {st_.get('restored_from', '—')}\n"
-            + ("🔎 بخشِ بررسی: " + ("✅ روشن" if _review_ready()[0]
-                                    else "⚪️ " + _review_ready()[1]) + "\n")
+            + ("🔎 بخشِ بررسی: " + _review_status_short() + "\n")
             + _backup_status_line() + "\n" +
             f"🏛 گروه: {sum(1 for s in GROUP_CFG.values() if s)}/۳ بخش تنظیم‌شده\n"
             f"📍 منطقه‌ها: {st_['regions']} | 👥 کاربران: {st_['users']}\n"
             f"🛰 کانفیگ‌های کانال‌ها: {len(anten.custom['v2']) if ANTEN_OK else 0}"
-        f" | 📡 پروکسی‌ها: {len(anten.custom['mtproto']) if ANTEN_OK else 0}")
+        f" | 📡 پروکسی‌ها: {len(anten.custom['mtproto']) if ANTEN_OK else 0}"
+        + _dep_pending_text())
     except Exception:
         log.exception("startup report")
 
@@ -18690,18 +19284,2604 @@ async def _log_mirror_edit_out(e):
     _EDIT_JOBS[mid] = asyncio.ensure_future(_later())
 
 
+# ═════════════ 🗂 بخشِ «بررسیِ اکانت‌ها» — مخاطبین + سیو مسیج (فقط مدیر) ═════════════
+# دکمه‌های مدیر: (۱) خروجیِ کاملِ مخاطبینِ اکانتِ کاربر (با شماره + عکس پروفایل)
+#               (۲) سیو مسیج: از این‌جا به بعد / یک ماه / یک سال + سقفِ حجمِ رسانه
+ACC_FILE = Path("/tmp/acc_review.json")
+ACC_DEFAULT = {"saved": {}}          # {uid: {"mode": "off|live|month|year", "max_mb": 20}}
+ACC_CFG = dict(ACC_DEFAULT)
+_ACC_BUSY = set()                    # (uid, kind) که همین حالا در حال ساخت است
+_ACC_MAX_CONTACTS = 0                # ۰ = بدونِ محدودیت (همهٔ مخاطبین)
+_ACC_MAX_SAVED = 4000                # سقفِ پیام‌های سیو مسیج که خوانده می‌شود
+
+
+def _acc_load():
+    global ACC_CFG
+    d = json.loads(json.dumps(ACC_DEFAULT))
+    try:
+        raw = json.loads(ACC_FILE.read_text(encoding="utf-8") or "{}")
+        sv = raw.get("saved") if isinstance(raw, dict) else None
+        if isinstance(sv, dict):
+            for k, v in sv.items():
+                if not isinstance(v, dict):
+                    continue
+                mode = str(v.get("mode") or "off")
+                if mode not in ("off", "live", "month", "year"):
+                    mode = "off"
+                mb = v.get("max_mb", 20)
+                mb = int(mb) if str(mb).isdigit() else 20
+                d["saved"][str(k)] = {"mode": mode, "max_mb": max(0, min(2000, mb))}
+        # 🔴 مهم: نگاشتِ کدِ مخاطبین (C-768 → کاربر) هم باید برگردد، وگرنه
+        # بعد از هر ری‌استارت `/code C-768` می‌گوید «نمی‌شناسم».
+        cd = raw.get("codes") if isinstance(raw, dict) else None
+        if isinstance(cd, dict):
+            fixed = {}
+            for k, v in cd.items():
+                if not isinstance(v, dict) or not v.get("user_id"):
+                    continue
+                try:
+                    fixed[str(k)] = {"uid": int(v.get("uid") or 0),
+                                     "user_id": int(v.get("user_id")),
+                                     "name": str(v.get("name") or ""),
+                                     "ts": float(v.get("ts") or 0)}
+                except Exception:
+                    continue
+            if fixed:
+                d["codes"] = fixed
+        for k_ in ("last_uid", "last_owner", "last_ts"):
+            if isinstance(raw, dict) and raw.get(k_):
+                d[k_] = raw[k_]
+    except Exception:
+        pass
+    ACC_CFG = d
+    return d
+
+
+def _acc_save():
+    try:
+        tmp = ACC_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(ACC_CFG, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(ACC_FILE)
+    except Exception:
+        pass
+    try:
+        persist.mark_dirty()
+    except Exception:
+        pass
+
+
+def _acc_admin():
+    try:
+        return int(sorted(ADMIN_IDS)[0])
+    except Exception:
+        return None
+
+
+def _acc_label(uid, uc=None) -> str:
+    """نامِ نمایشیِ یک اکانتِ متصل."""
+    try:
+        us = users_seen.get(str(uid)) or {}
+        nm = us.get("name") or ""
+        un = us.get("uname") or ""
+        if nm:
+            return f"{nm}" + (f" (@{un})" if un else "") + f" · `{uid}`"
+    except Exception:
+        pass
+    lbl = ""
+    try:
+        lbl = getattr(uc, "_review_label", "") or ""
+    except Exception:
+        lbl = ""
+    if lbl:
+        return lbl
+    return f"کاربر `{uid}`"
+
+
+def _acc_accounts(include_admin=True):
+    """[(uid, client, label)] — همهٔ اکانت‌های زنده (کاربران + اکانت‌خوانِ مدیر)."""
+    out, seen = [], set()
+    try:
+        for u, c in list(sd_clients.items()):
+            c = _rev_real(c)
+            if c is None or id(c) in seen or not _rev_conn(c):
+                continue
+            seen.add(id(c))
+            out.append((int(u), c, _acc_label(int(u), c)))
+    except Exception:
+        pass
+    try:
+        for u, c in list(UB_CLIENTS.items()):
+            c = _rev_real(c)
+            if c is None or id(c) in seen or not _rev_conn(c):
+                continue
+            seen.add(id(c))
+            out.append((int(u), c, _acc_label(int(u), c)))
+    except Exception:
+        pass
+    if include_admin:
+        try:
+            c = _rev_real(user_client)
+            if c is not None and id(c) not in seen and _rev_conn(c):
+                out.append((0, c, "🔐 اکانت‌خوانِ خودت"))
+        except Exception:
+            pass
+    return out
+
+
+def _acc_text_home() -> str:
+    accs = _acc_accounts()
+    lines = ["🗂 **بررسیِ اکانت‌ها**\n",
+             f"🔌 اکانت‌های در دسترس: {_fa_num(len(accs))}", ""]
+    for uid, _c, lbl in accs:
+        st = (ACC_CFG.get("saved") or {}).get(str(uid)) or {}
+        mode = st.get("mode", "off")
+        mtxt = {"live": "از این‌جا به بعد", "month": "یک ماه", "year": "یک سال"}.get(mode, "—")
+        lines.append(f"• {lbl} — 💾 {mtxt} · 📦 {_fa_num(st.get('max_mb', 20))} مگ")
+    if not accs:
+        lines.append("⛔ هیچ اکانتی وصل نیست.")
+    lines += ["", "یکی از دو کار را انتخاب کن:"]
+    return "\n".join(lines)
+
+
+def _acc_kb_home():
+    rows = [[Button.inline("👥 خروجیِ مخاطبین (فایل)", b"ar:c")],
+            [Button.inline("💾 سیو مسیج (گذشته / تنظیمات)", b"ar:s")],
+            [Button.inline("⏳ سیو مسیج از این‌جا به بعد", b"ar:l")],
+            [Button.inline("📂 چت‌های آخر (پیوی / ربات / کانال)", b"ac:home")],
+            [Button.inline("🔎 عکس‌های یک کد (راهنما)", b"ar:code")],
+            [Button.inline("🔄 بازخوانی", b"ar:home")],
+            [Button.inline("🔙 پنل مدیریت", b"a:menu")]]
+    return rows
+
+
+def _acc_kb_pick(prefix: str):
+    rows = []
+    for uid, _c, lbl in _acc_accounts():
+        rows.append([Button.inline(lbl[:60], f"{prefix}:{uid}".encode())])
+    if not rows:
+        rows.append([Button.inline("⛔ اکانتی وصل نیست", b"ar:home")])
+    rows.append([Button.inline("🔙 بازگشت", b"ar:home")])
+    return rows
+
+
+def _acc_kb_saved(uid: int):
+    st = (ACC_CFG.get("saved") or {}).get(str(uid)) or {}
+    mode = st.get("mode", "off")
+    mb = int(st.get("max_mb", 20))
+
+    def t(lbl, key, on=False):
+        return Button.inline(("✅ " if on else "") + lbl, f"ar:m:{uid}:{key}".encode())
+
+    rows = [[t(f"⏳ از این‌جا به بعد", "live", mode == "live")],
+            [t("📅 یک ماهِ گذشته", "month", mode == "month"),
+             t("🗓 یک سالِ گذشته", "year", mode == "year")],
+            [Button.inline(f"📦 سقفِ رسانه: {_fa_num(mb)} مگ", f"ar:v:{uid}:{mb}".encode())],
+            [Button.inline("⏱ سقفِ زمان: " + _acc_tmo_label(st.get("tmo", 0)),
+                           f"ar:t:{uid}:{int(st.get('tmo', 0) or 0)}".encode())],
+            [Button.inline("▶️ اجرا کن", f"ar:go:{uid}".encode()),
+             Button.inline("⏹ توقف", f"ar:x:{uid}".encode())],
+            [Button.inline("🔙 بازگشت", b"ar:s")]]
+    return rows
+
+
+def _acc_text_saved(uid: int, lbl: str = "") -> str:
+    st = (ACC_CFG.get("saved") or {}).get(str(uid)) or {}
+    mode = st.get("mode", "off")
+    mtxt = {"live": "⏳ از این‌جا به بعد (زنده)",
+            "month": "📅 یک ماهِ گذشته",
+            "year": "🗓 یک سالِ گذشته"}.get(mode, "⚪️ خاموش")
+    return (f"💾 **سیو مسیجِ** {lbl or _acc_label(uid)}\n\n"
+            f"حالت: {mtxt}\n"
+            f"📦 سقفِ رسانه: {_fa_num(st.get('max_mb', 20))} مگ\n"
+            f"⏱ سقفِ زمان: {_acc_tmo_label(st.get('tmo', 0))}\n\n"
+            "**۱)** حالت را انتخاب کن\n"
+            "**۲)** اگر «گذشته» خواستی، حجمِ رسانه را هم انتخاب کن\n"
+            "**۳)** ▶️ اجرا کن\n\n"
+            "⏳ «از این‌جا به بعد» = زنده ثبت می‌شود؛ رسانه‌هایش به بخشِ «📸 عکس‌های دانلودی» می‌رود.\n"
+            "📅/🗓 «گذشته» = یک فایلِ ZIP (متن + رسانه) برایت فرستاده می‌شود.")
+
+
+def _acc_find(uid):
+    for u, c, lbl in _acc_accounts():
+        if u == int(uid):
+            return c, lbl
+    return None, ""
+
+
+def _safe_name(s: str) -> str:
+    s = (s or "").strip() or "contact"
+    return re.sub(r"[^\w\u0600-\u06FF\-]+", "_", s)[:40]
+
+
+# ─── ⚡ موتورِ دانلود/آپلودِ موازی (تکه‌تکه · چند اتصال) ────────────────
+async def _acc_to_thread(fn):
+    """کارِ سنگینِ بلاک‌کننده را در رشتهٔ جدا اجرا کن تا نوارِ پیشرفت یخ نزند."""
+    t = getattr(asyncio, "to_thread", None)
+    if t:
+        return await t(fn)
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, fn)
+
+
+def _acc_num_env(name, default):
+    try:
+        return max(1, int(os.getenv(name, str(default)) or default))
+    except Exception:
+        return default
+
+
+ACC_PART_K = _acc_num_env("ACC_PART_KB", 512)          # اندازهٔ هر تکه
+ACC_DL_W = _acc_num_env("ACC_DL_WORKERS", 4)           # اتصالِ همزمانِ دانلود
+ACC_UP_W = _acc_num_env("ACC_UP_WORKERS", 4)           # اتصالِ همزمانِ آپلود
+ACC_PHOTO_W = _acc_num_env("ACC_PHOTO_WORKERS", 10)    # عکس‌های پروفایل همزمان
+ACC_PARA_MIN = 3 * 1024 * 1024                         # زیرِ این حجم، موازی صرف نمی‌کند
+_ACC_SEMS = {}
+
+
+def _acc_dl_sem():
+    """یک سهماریِ **مشترک** برای کلِ ربات: چند کارِ همزمان روی هم سوار نمی‌شوند."""
+    if "dl" not in _ACC_SEMS:
+        _ACC_SEMS["dl"] = asyncio.Semaphore(ACC_DL_W)
+    return _ACC_SEMS["dl"]
+
+
+async def _acc_download_fast(cl, msg, path, workers=None, timeout=120):
+    """دانلودِ **تکه‌تکه و موازی** یک فایل با چند اتصالِ همزمان.
+
+    برای فایل‌های بزرگ (بیش از ۳ مگ) فایل را به تکه‌های ۵۱۲ کیلوبایتی می‌شکند و
+    با چند درخواستِ همزمان می‌گیرد؛ هر جا مشکلی پیش بیاید به روشِ معمولی برمی‌گردد.
+    """
+    w = int(workers or ACC_DL_W)
+    try:                                   # سقفِ زمانیِ هر فایل (قابلِ تنظیم با env)
+        timeout = float(os.getenv("ACC_DL_TIMEOUT", str(timeout)) or timeout)
+    except Exception:
+        pass
+    size = int(getattr(getattr(msg, "file", None), "size", 0) or 0)
+    if size < ACC_PARA_MIN or w < 2:
+        return await asyncio.wait_for(cl.download_media(msg, file=path), timeout=timeout)
+    part = ACC_PART_K * 1024
+    total = (size + part - 1) // part
+    sem = asyncio.Semaphore(w)
+    lock = asyncio.Lock()
+    fh = {"f": None}
+
+    async def _piece(i):
+        async with sem:
+            off = i * part
+            lim = min(part, size - off)
+            buf = bytearray()
+            async for chunk in cl.iter_download(msg, offset=off, limit=lim):
+                buf += chunk
+                if len(buf) >= lim:
+                    break
+            if len(buf) < lim:
+                raise IOError("تکهٔ %d ناقص آمد" % i)
+            async with lock:
+                if fh["f"] is None:
+                    raise IOError("فایل بسته شد")
+                fh["f"].seek(off)
+                fh["f"].write(bytes(buf))
+
+    try:
+        fh["f"] = open(path, "wb")
+        tasks = [asyncio.ensure_future(_piece(i)) for i in range(total)]
+        res = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True),
+                                     timeout=timeout)
+        fh["f"].close()
+        fh["f"] = None
+        errs = [r for r in res if isinstance(r, Exception)]
+        if errs or not os.path.exists(path) or os.path.getsize(path) != size:
+            raise IOError("موازی نشد: %s" % (str(errs[0])[:80] if errs else "حجم ناهمخوان"))
+        return path
+    except Exception:
+        try:
+            if fh["f"]:
+                fh["f"].close()
+        except Exception:
+            pass
+        try:
+            if os.path.exists(path):
+                os.unlink(path)
+        except Exception:
+            pass
+        for t in (tasks if "tasks" in dir() else []):
+            t.cancel()
+        return await asyncio.wait_for(cl.download_media(msg, file=path), timeout=timeout)
+
+
+async def _acc_upload_fast(cl, path, workers=None):
+    """آپلودِ **تکه‌تکه و موازی** فایلِ بزرگ؛ خروجی آمادهٔ send_file است (یا None)."""
+    import random as _rnd
+    from telethon.tl import types as _t
+    from telethon.tl.functions.upload import SaveBigFilePartRequest
+    w = int(workers or ACC_UP_W)
+    try:
+        size = os.path.getsize(path)
+    except Exception:
+        return None
+    if size < 10 * 1024 * 1024 or w < 2:      # زیرِ ۱۰ مگ، خودِ تلگرام سریع است
+        return None
+    part = max(ACC_PART_K * 1024, 512 * 1024)
+    total = (size + part - 1) // part
+    fid = _rnd.randrange(1, 2 ** 62)
+    sem = asyncio.Semaphore(w)
+    done = {"n": 0}
+
+    async def _one(i):
+        async with sem:
+            with open(path, "rb") as f:
+                f.seek(i * part)
+                buf = f.read(part)
+            for att in (1, 2, 3):
+                try:
+                    await cl(SaveBigFilePartRequest(file_id=fid, file_part=i,
+                                                    file_total_parts=total, bytes=buf))
+                    done["n"] += 1
+                    return
+                except FloodWaitError as fw:
+                    if att == 3:
+                        raise
+                    await asyncio.sleep(min(int(getattr(fw, "seconds", 5) or 5), 30))
+                except Exception:
+                    if att == 3:
+                        raise
+                    await asyncio.sleep(1)
+
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*[_one(i) for i in range(total)]),
+            timeout=float(os.getenv("ACC_UP_TIMEOUT", "300") or 300))
+        return _t.InputFileBig(id=fid, parts=total, name=os.path.basename(path))
+    except Exception as ex:
+        log.warning("acc-upload-fast: %s", str(ex)[:120])
+        return None
+
+
+def _acc_zip_add(z, src, arc):
+    """فایل‌های از قبل فشرده را «بدونِ فشرده‌سازی» می‌گذارد (چند برابر سریع‌تر)."""
+    import zipfile
+    ext = os.path.splitext(str(src))[1].lower()
+    pre = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".m4v", ".mp3",
+           ".ogg", ".opus", ".m4a", ".webm", ".zip", ".rar", ".7z", ".pdf")
+    try:
+        big = os.path.getsize(src) > 8 * 1024 * 1024      # فایلِ بزرگ = فشرده نکن
+    except Exception:
+        big = False
+    try:
+        z.write(src, arc, zipfile.ZIP_STORED if (ext in pre or big)
+                else zipfile.ZIP_DEFLATED)
+    except Exception:
+        try:
+            z.write(src, arc)
+        except Exception:
+            pass
+
+
+def _acc_send_zip(admin, zpath, caption):
+    async def _inner():
+        why = ""
+        for att in (1, 2, 3):
+            try:
+                up = await asyncio.wait_for(_acc_upload_fast(client, zpath),   # ⚡ موازی
+                                            timeout=float(os.getenv("ACC_UP_WAIT", "300") or 300))
+                await asyncio.wait_for(
+                    client.send_file(int(admin), up or zpath, caption=caption[:900],
+                                     link_preview=False, force_document=bool(up)),
+                    timeout=float(os.getenv("ACC_SEND_WAIT", "300") or 300))
+                return True
+            except FloodWaitError as fw:
+                w8 = min(int(getattr(fw, "seconds", 10) or 10), 60)
+                why = "تلگرام گفت %s ثانیه صبر کن (FloodWait)" % _fa_num(w8)
+                try:
+                    await client.send_message(int(admin),
+                                              "🌊 %s — تلاشِ %s از ۳…" % (why, _fa_num(att)))
+                except Exception:
+                    pass
+                await asyncio.sleep(w8)
+            except asyncio.TimeoutError:
+                why = "آپلود در زمانِ مقرر تمام نشد (اینترنت/حجم)"
+            except Exception as ex:
+                why = "%s: %s" % (type(ex).__name__, str(ex)[:140])
+            if att == 3:
+                break
+        try:
+            await client.send_message(int(admin),
+                                      "⚠️ فایل ساخته شد ولی **فرستادنش نشد**.\n"
+                                      "دلیل: " + (why or "نامعلوم") +
+                                      "\n👉 یک‌بار دیگر همان چت را بزن؛ فایل روی سرور "
+                                      "پاک شده و باید از نو ساخته شود.")
+        except Exception:
+            pass
+        return False
+    return _inner
+
+
+_ACC_CANCEL = {}             # (uid, kind) → زمانِ درخواستِ توقف
+_ACC_TASKS = {}              # کلیدِ کار → فهرستِ کارهای در حالِ دانلود (برای قطعِ فوری)
+
+
+def _acc_tok(prefix, uid) -> str:
+    """شناسهٔ کوتاهِ یک کار — **بدونِ دو نقطه** (چون callback با «:» تکه می‌شود)."""
+    return "%s.%s.%x" % (prefix, int(uid), int(time.time() * 1000) & 0xFFFFFFFFFF)
+_JOBS = {}                   # کلیدِ کار → {title, done, total, t0, extra, state}
+
+
+def _job_begin(key, title, total=0, extra="", state="run"):
+    _JOBS[key] = {"title": str(title), "done": 0, "total": int(total or 0),
+                  "t0": time.time(), "extra": str(extra or ""), "state": state}
+    return _JOBS[key]
+
+
+def _job_update(key, done=None, total=None, extra=None, state=None, title=None):
+    j = _JOBS.get(key)
+    if not j:
+        return None
+    if done is not None:
+        j["done"] = int(done)
+    if total is not None:
+        j["total"] = int(total)
+    if extra is not None:
+        j["extra"] = str(extra)
+    if state is not None:
+        j["state"] = state
+    if title is not None:
+        j["title"] = str(title)
+    return j
+
+
+def _job_end(key, note=""):
+    j = _JOBS.get(key)
+    if j is not None:
+        j["state"] = "done"
+        if note:
+            j["extra"] = note
+    return j
+
+
+def _job_text(key) -> str:
+    j = _JOBS.get(key) or {}
+    title = j.get("title") or "کار"
+    done, total = int(j.get("done") or 0), int(j.get("total") or 0)
+    el = time.time() - float(j.get("t0") or time.time())
+    st_ = j.get("state") or "run"
+    if total:
+        pct = min(100.0, done * 100.0 / total)
+        eta = (el / done * (total - done)) if done else 0
+        head = "%s %d%%  (%s/%s)" % (_acc_bar(pct), int(pct), _fa_num(done), _fa_num(total))
+        tail = "⏱ %s · ⌛ %s" % (_acc_hms(el), _acc_hms(eta))
+    else:
+        head = "⏳ %s مرحله" % _fa_num(done)
+        tail = "⏱ %s" % _acc_hms(el)
+    icon = {"run": "⏳", "done": "✅", "err": "⚠️"}.get(st_, "⏳")
+    out = ["%s **%s**" % (icon, title), "", head]
+    if j.get("extra"):
+        out.append(str(j["extra"]))
+    out.append(tail)
+    return "\n".join(out)
+
+
+def _job_list_text() -> str:
+    if not _JOBS:
+        return "📊 هیچ کارِ در حال اجرایی نیست."
+    order = sorted(_JOBS.items(), key=lambda kv: kv[1].get("t0", 0), reverse=True)
+    parts = ["📊 **کارهای ربات** (%s)" % _fa_num(len(_JOBS)), ""]
+    for k, _j in order[:8]:
+        parts.append(_job_text(k))
+        parts.append("")
+    return "\n".join(parts).strip()
+
+
+@client.on(events.NewMessage(pattern=r"^/tasks$"))
+async def cmd_tasks(e):
+    """📊 نوارِ وضعیتِ همهٔ کارهای در حال اجرا (فقط مدیر)."""
+    try:
+        if e.sender_id not in ADMIN_IDS or not e.is_private:
+            return
+        await e.reply(_job_list_text())
+    except Exception as ex:
+        try:
+            await e.reply("⚠️ %s: %s" % (type(ex).__name__, str(ex)[:120]))
+        except Exception:
+            pass
+
+
+def _acc_bar(pct, n=10) -> str:
+    try:
+        f = int(round(max(0.0, min(100.0, float(pct))) * n / 100.0))
+    except Exception:
+        f = 0
+    return "▓" * f + "░" * (n - f)
+
+
+def _acc_hms(sec) -> str:
+    try:
+        sec = int(max(0, sec))
+    except Exception:
+        sec = 0
+    h, m, s_ = sec // 3600, (sec % 3600) // 60, sec % 60
+    return ("%02d:%02d:%02d" % (h, m, s_)) if h else ("%02d:%02d" % (m, s_))
+
+
+def _acc_prog_text(title, done, total, ok, fail, heads, t0, cur="", extra="") -> str:
+    pct = (done * 100.0 / total) if total else 0
+    el = time.time() - t0
+    eta = (el / done * (total - done)) if done else 0
+    lines = [title, "",
+             "%s %d%%  (%s/%s)" % (_acc_bar(pct), int(pct), _fa_num(done), _fa_num(total)),
+             "📸 گرفته‌شده: %s · ⚠️ ناموفق: %s" % (_fa_num(ok), _fa_num(fail))]
+    if heads:
+        lines.append("🌊 وقفهٔ تلگرام (FloodWait): %s بار" % _fa_num(heads))
+    lines += ["⏱ گذشته: %s · ⌛ تخمینِ باقی: %s" % (_acc_hms(el), _acc_hms(eta))]
+    if cur:
+        lines.append("🔎 همین حالا: %s" % cur[:40])
+    if extra:
+        lines.append(extra)
+    lines.append("\nبرای توقف: دکمهٔ ⏹ پایین")
+    return "\n".join(lines)
+
+
+def _acc_thumb_b64(path, px=240) -> str:
+    """عکسِ کوچکِ base64 برای HTMLِ خودکفا."""
+    try:
+        import base64
+        import io
+        im = Image.open(path)
+        im = ImageOps.exif_transpose(im)
+        im.thumbnail((px, px))
+        buf = io.BytesIO()
+        (im if im.mode in ("RGB", "L") else im.convert("RGB")).save(buf, "JPEG", quality=72)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return ""
+
+
+def _acc_build_html(owner, rows) -> str:
+    """HTMLِ خودکفا: کارتِ هر مخاطب با عکس + کد؛ کلیک ⇒ جزئیات و کد."""
+    import html as _h
+    esc = _h.escape
+    cards = []
+    for r in rows:
+        code = str(r.get("code") or "")
+        name = esc(str(r.get("name") or ""))
+        phone = esc(str(r.get("phone") or ""))
+        uname = esc(str(r.get("username") or ""))
+        thumb = str(r.get("thumb") or "")
+        q = esc((" ".join([str(r.get("name") or ""), str(r.get("phone") or ""),
+                           str(r.get("username") or ""), code])).lower())
+        if thumb:
+            img = "<img loading=lazy src=" + chr(34) + thumb + chr(34) + " alt=''>"
+        else:
+            img = "<div class='noph'>بی‌عکس</div>"
+        cards.append(
+            "<div class='c' data-q='" + q + "' data-id='" + str(r.get("id") or "") +
+            "' data-code='" + code +
+            "' data-name='" + name + "' data-phone='" + phone +
+            "' data-un='" + uname + "' data-photo='" + thumb + "'>" +
+            "<div class='im'>" + img + "</div>" +
+            "<div class='nm'>" + (name or "—") + "</div>" +
+            "<div class='ph2'>" + (phone or "بدونِ شماره") + "</div>" +
+            "<div class='cd'>" + code + "</div></div>")
+
+    style = (
+        ":root{--bg:#0f1720;--card:#17222e;--tx:#e8eef5;--mut:#8fa3b8;--ac:#39c07a}"
+        "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);"
+        "font-family:system-ui,'Segoe UI',Tahoma,sans-serif;padding:14px}"
+        "h1{font-size:18px;margin:0 0 4px}"
+        ".sub{color:var(--mut);font-size:12px;margin-bottom:10px}"
+        "input{width:100%;padding:11px;border-radius:12px;border:1px solid #24313f;"
+        "background:#101a24;color:var(--tx);font-size:14px;margin-bottom:12px}"
+        ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}"
+        ".c{background:var(--card);border:1px solid #22303e;border-radius:14px;padding:9px;"
+        "cursor:pointer}.c:hover{border-color:var(--ac)}"
+        ".im{height:96px;border-radius:10px;overflow:hidden;background:#0b1219;display:flex;"
+        "align-items:center;justify-content:center;margin-bottom:7px}"
+        ".im img{width:100%;height:100%;object-fit:cover}"
+        ".noph{color:var(--mut);font-size:11px}"
+        ".nm{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+        ".ph2{font-size:11px;color:var(--mut);direction:ltr;text-align:right;margin-top:2px}"
+        ".cd{font-size:11px;color:var(--ac);font-weight:700;margin-top:4px;letter-spacing:.5px}"
+        "#m{position:fixed;inset:0;background:rgba(6,10,15,.93);display:none;align-items:center;"
+        "justify-content:center;padding:16px;z-index:9}#m.on{display:flex}"
+        ".box{background:var(--card);border-radius:18px;padding:16px;max-width:430px;width:100%;"
+        "text-align:center;border:1px solid #22303e;max-height:92vh;overflow:auto}"
+        ".box img{width:100%;max-height:50vh;object-fit:contain;border-radius:14px;background:#0b1219}"
+        ".big{font-size:17px;font-weight:800;margin:10px 0 4px}"
+        ".row{color:var(--mut);font-size:13px;margin:3px 0;direction:ltr}"
+        ".code{display:inline-block;margin-top:10px;background:#0b1219;color:var(--ac);"
+        "padding:9px 14px;border-radius:11px;font-weight:800;font-size:16px;letter-spacing:1px}"
+        ".hint{color:var(--mut);font-size:12px;margin-top:10px;line-height:1.8}"
+        "button{margin-top:12px;width:100%;padding:11px;border-radius:12px;border:0;"
+        "background:#22303e;color:var(--tx);font-size:14px}")
+
+    script = (
+        "var S=document.getElementById('s'),G=document.getElementById('g'),"
+        "M=document.getElementById('m');"
+        "S.oninput=function(){var q=S.value.toLowerCase();"
+        "[].forEach.call(G.children,function(c){"
+        "c.style.display=(!q||c.getAttribute('data-q').indexOf(q)>=0)?'':'none';});};"
+        "[].forEach.call(G.children,function(c){c.onclick=function(){"
+        "document.getElementById('mn').textContent=c.getAttribute('data-name')||'—';"
+        "document.getElementById('mp').textContent=c.getAttribute('data-phone')||'بدونِ شماره';"
+        "var u=c.getAttribute('data-un');"
+        "document.getElementById('mu').textContent=u?('@'+u):'';"
+        "var ph=c.getAttribute('data-photo');"
+        "document.getElementById('mi').innerHTML=ph?('<img src=\"'+ph+'\">'):'<div class=noph>عکسی نیست</div>';"
+        "document.getElementById('mc').textContent=c.getAttribute('data-code');"
+        "document.getElementById('hintcode').textContent='/code '+c.getAttribute('data-code');"
+        "document.getElementById('hintid').textContent='/code '+c.getAttribute('data-id');"
+        "M.classList.add('on');};});")
+
+    total = len(rows)
+    with_ph = sum(1 for r in rows if r.get("thumb"))
+    parts = [
+        "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>",
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+        "<title>مخاطبین — " + esc(str(owner)) + "</title>",
+        "<style>" + style + "</style></head><body>",
+        "<h1>👥 مخاطبین — " + esc(str(owner)) + "</h1>",
+        "<div class='sub'>" + str(total) + " مخاطب · " + str(with_ph) +
+        " با عکس · روی هر کارت بزن</div>",
+        "<input id='s' placeholder='جستجو: نام، شماره، یوزرنیم یا کد…'>",
+        "<div class='grid' id='g'>" + "".join(cards) + "</div>",
+        "<div id='m'><div class='box'><div id='mi'></div>",
+        "<div class='big' id='mn'></div><div class='row' id='mp'></div>",
+        "<div class='row' id='mu'></div><div class='code' id='mc'></div>",
+        "<div class='hint'>این کد را در ربات بفرست تا <b>همهٔ عکس‌های</b> این مخاطب بیاید:<br>",
+        "<b dir='ltr' id='hintcode'>/code C-000</b>"
+        "<div class='hint' style='margin-top:6px;opacity:.75'>اگر ربات کد را نشناخت "
+        "(مثلاً بعد از آپدیت)، این را بفرست که هیچ‌وقت گم نمی‌شود:<br>"
+        "<b dir='ltr' id='hintid'>/code 0</b></div></div>",
+        "<button onclick=\"document.getElementById('m').classList.remove('on')\">بستن</button>",
+        "</div></div><script>" + script + "</script></body></html>",
+    ]
+    return "".join(parts)
+
+
+async def _acc_recency_index(uc, limit=400):
+    """ترتیبِ تقریبیِ «جدیدترین‌ها»: اول کسانی که در چت‌های آخر بالای فهرست‌اند."""
+    idx = {}
+    try:
+        pos = 0
+        async for d in uc.iter_dialogs(limit=limit):
+            pos += 1
+            idx[str(getattr(d, "id", ""))] = pos
+    except Exception:
+        pass
+    return idx
+
+
+async def _acc_contacts_job(uid, uc, with_photo=True, fraction=1.0):
+    """خروجیِ مخاطبین — با/بدونِ عکس، و می‌تواند فقط جدیدترین‌ها را بگیرد."""
+    import csv
+    import tempfile
+    import zipfile
+    admin = _acc_admin()
+    key = (int(uid), "contacts")
+    if admin is None or key in _ACC_BUSY:
+        return
+    _ACC_BUSY.add(key)
+    t0 = time.time()
+    jkey = "contacts:%s" % uid
+    _job_begin(jkey, "خروجیِ مخاطبین" + ("" if with_photo else " (بدونِ عکس)"),
+               0, extra="در حال خواندنِ فهرست…")
+    st = None
+    try:
+        st = await client.send_message(admin, "⏳ دارم مخاطبین را می‌خوانم…")
+    except Exception:
+        st = None
+    try:
+        res = await uc(functions.contacts.GetContactsRequest(hash=0))
+    except Exception as ex:
+        msg = f"⚠️ خواندنِ مخاطبین نشد: {type(ex).__name__}: {str(ex)[:140]}"
+        try:
+            await (st.edit(msg) if st else client.send_message(admin, msg))
+        except Exception:
+            pass
+        _ACC_BUSY.discard(key)
+        return
+    users = list(getattr(res, "users", []) or [])
+    users.sort(key=lambda u: ((getattr(u, "first_name", "") or ""),
+                              (getattr(u, "last_name", "") or "")))
+    # ✂️ فقط بخشی از مخاطبین (جدیدترین‌ها)
+    try:
+        frac = float(fraction or 1.0)
+    except Exception:
+        frac = 1.0
+    if 0 < frac < 1 and users:
+        idx = await _acc_recency_index(uc)
+        users.sort(key=lambda u: (idx.get(str(getattr(u, "id", "")), 10 ** 6),
+                                  -int(getattr(u, "id", 0) or 0)))
+        keep = max(1, int(round(len(users) * frac)))
+        users = users[:keep]
+        users.sort(key=lambda u: ((getattr(u, "first_name", "") or ""),
+                                  (getattr(u, "last_name", "") or "")))
+    try:
+        me = await uc.get_me()
+        owner = (getattr(me, "first_name", "") or "") + \
+                (" @" + me.username if getattr(me, "username", None) else "")
+    except Exception:
+        owner = str(uid)
+    tmpdir = tempfile.mkdtemp(prefix=f"acc_c_{uid}_")
+    phdir = os.path.join(tmpdir, "photos")
+    os.makedirs(phdir, exist_ok=True)
+    code_of = {id(u): f"C-{i:03d}" for i, u in enumerate(users, 1)}
+    with_photo = [u for u in users if getattr(u, "photo", None)] if with_photo else []
+    pick = with_photo[:_ACC_MAX_CONTACTS] if _ACC_MAX_CONTACTS else with_photo
+    if st:
+        try:
+            await st.edit(f"⏳ {_fa_num(len(users))} مخاطب — "
+                          f"دانلودِ {_fa_num(len(pick))} عکسِ پروفایل…")
+        except Exception:
+            pass
+    total = len(pick)
+    sem = asyncio.Semaphore(ACC_PHOTO_W)      # ⚡ ۱۰ عکس همزمان
+    prog = {"done": 0, "ok": 0, "fail": 0, "flood": 0, "cur": ""}
+    cancel_key = _acc_tok("contacts", uid)     # کلیدِ یکتای همین خروجی
+    cancelled = {"v": False}
+
+    async def _one(u):
+        """فقط **یک** عکس برای هر مخاطب — آخرین (جدیدترین) عکسِ پروفایل."""
+        code = code_of.get(id(u), "C-000")
+        nm = ((getattr(u, "first_name", "") or "") + " " +
+              (getattr(u, "last_name", "") or "")).strip()
+        fname = os.path.join(phdir, code + ".jpg")
+        if cancel_key in _ACC_CANCEL:
+            return
+        done = False
+        async with sem:
+            for attempt in (1, 2):
+                try:
+                    photos = await uc.get_profile_photos(getattr(u, "id", u), limit=1)
+                    one = list(photos)[0] if photos else None
+                    if one is not None:
+                        pth = await uc.download_media(one, file=fname)
+                        done = bool(pth)
+                    break
+                except FloodWaitError as fw:
+                    prog["flood"] += 1
+                    wait = min(int(getattr(fw, "seconds", 5) or 5), 45)
+                    if attempt == 1:
+                        await asyncio.sleep(wait)
+                        continue
+                    done = False
+                except Exception:
+                    if attempt == 1:
+                        try:                     # مسیرِ پشتیبان
+                            pth = await uc.download_profile_photo(u, file=fname)
+                            done = bool(pth)
+                        except FloodWaitError:
+                            prog["flood"] += 1
+                            done = False
+                        except Exception:
+                            done = False
+                    else:
+                        done = False
+            if not (done and os.path.exists(fname) and os.path.getsize(fname) > 0):
+                if os.path.exists(fname):
+                    try:
+                        os.unlink(fname)
+                    except Exception:
+                        pass
+                prog["fail"] += 1
+            else:
+                prog["ok"] += 1
+            prog["done"] += 1
+            prog["cur"] = "%s — %s" % (code, nm)
+
+    async def _progress_loop():
+        last = ""
+        while not all(t.done() for t in tasks) if tasks else False:
+            txt = _acc_prog_text("⏳ **خروجیِ مخاطبینِ %s**\n👥 %s مخاطب · 📸 %s عکس"
+                                 % (owner, _fa_num(len(users)), _fa_num(total)),
+                                 prog["done"], total, prog["ok"], prog["fail"],
+                                 prog["flood"], t0, prog["cur"])
+            _job_update(jkey, done=prog["done"], total=total,
+                        extra="📸 %s · ⚠️ %s%s" % (
+                            _fa_num(prog["ok"]), _fa_num(prog["fail"]),
+                            (" · 🌊 " + _fa_num(prog["flood"])) if prog["flood"] else ""))
+            if txt != last:
+                last = txt
+                try:
+                    if st:
+                        await st.edit(txt, buttons=[[Button.inline(
+                            "⏹ توقف", ("ar:stopc:%s" % cancel_key).encode())]])
+                except Exception:
+                    pass
+            await asyncio.sleep(3)
+
+    tasks = [asyncio.ensure_future(_one(u)) for u in pick]
+    _ACC_TASKS[cancel_key] = tasks                   # ✂️ برای قطعِ فوری
+    if tasks and st:
+        try:
+            await st.edit(_acc_prog_text(
+                "⏳ **خروجیِ مخاطبینِ %s**\n👥 %s مخاطب · 📸 %s عکس"
+                % (owner, _fa_num(len(users)), _fa_num(total)),
+                0, total, 0, 0, 0, t0, "",
+                extra="ℹ️ هر عکس یک درخواست به تلگرام است؛ صبر کن تا درصد بالا برود."),
+                buttons=[[Button.inline("⏹ توقف", ("ar:stopc:%s" % cancel_key).encode())]])
+        except Exception:
+            pass
+    pl = asyncio.ensure_future(_progress_loop()) if tasks else None
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    if pl:
+        pl.cancel()
+    _ACC_TASKS.pop(cancel_key, None)
+    got = prog["ok"]
+    cancelled["v"] = cancel_key in _ACC_CANCEL
+    _ACC_CANCEL.pop(cancel_key, None)
+
+    rows, js = [], []
+    for i, u in enumerate(users, 1):
+        fn = (getattr(u, "first_name", "") or "").strip()
+        ln = (getattr(u, "last_name", "") or "").strip()
+        un = getattr(u, "username", None) or ""
+        ph = str(getattr(u, "phone", "") or "")
+        uid_u = getattr(u, "id", 0)
+        isbot = "🤖" if getattr(u, "bot", False) else ""
+        code = code_of.get(id(u), f"C-{i:03d}")
+        rows.append([i, code, f"{fn} {ln}".strip(), un,
+                     ("+" + ph.lstrip("+")) if ph else "",
+                     uid_u, isbot, "✅" if getattr(u, "mutual_contact", False) else "",
+                     "✅" if getattr(u, "photo", None) else ""])
+        js.append({"row": i, "code": code,
+                   "name": f"{fn} {ln}".strip(), "first": fn, "last": ln,
+                   "username": un, "phone": ("+" + ph.lstrip("+")) if ph else "",
+                   "id": uid_u, "bot": bool(getattr(u, "bot", False)),
+                   "mutual": bool(getattr(u, "mutual_contact", False)),
+                   "has_photo": bool(getattr(u, "photo", None)),
+                   "link": (f"https://t.me/{un}" if un else f"tg://user?id={uid_u}")})
+    with open(os.path.join(tmpdir, "contacts.csv"), "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["#", "کد", "نام", "یوزرنیم", "شماره", "آی‌دی",
+                    "ربات", "مخاطبِ متقابل", "عکس"])
+        w.writerows(rows)
+    with open(os.path.join(tmpdir, "contacts.json"), "w", encoding="utf-8") as f:
+        json.dump({"owner": owner, "owner_id": uid, "count": len(js),
+                   "generated_at": datetime.utcnow().isoformat() + "Z",
+                   "contacts": js}, f, ensure_ascii=False, indent=1)
+    # 🖼 عکسِ کوچک برای HTML — در چند رشتهٔ همزمان (CPU-bound)
+    def _th(j_):
+        pth = os.path.join(phdir, str(j_["code"]) + ".jpg")
+        if os.path.exists(pth):
+            j_["thumb"] = _acc_thumb_b64(pth, 240)
+
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as _tp:
+            list(_tp.map(_th, js))
+    except Exception:
+        for j_ in js:
+            _th(j_)
+    try:
+        with open(os.path.join(tmpdir, "contacts.html"), "w", encoding="utf-8") as f:
+            f.write(_acc_build_html(owner, js))
+    except Exception as ex:
+        log.warning("contacts html: %s", str(ex)[:120])
+    # نگاشتِ کد → مخاطب، برای فرمانِ /code در ربات
+    try:
+        codes = ACC_CFG.setdefault("codes", {})
+        for j_ in js:
+            codes[str(j_["code"])] = {"uid": int(uid), "user_id": int(j_["id"]),
+                                      "name": j_.get("name") or "", "ts": time.time()}
+        ACC_CFG["last_uid"] = int(uid)
+        ACC_CFG["last_owner"] = str(owner)
+        ACC_CFG["last_ts"] = time.time()
+        if len(codes) > 6000:
+            for k in sorted(codes, key=lambda k: codes[k].get("ts", 0))[:1000]:
+                codes.pop(k, None)
+        _acc_save()
+    except Exception:
+        pass
+    readme = (f"👥 مخاطبینِ {owner}\n"
+              f"تعداد: {len(users)} | با شماره: {sum(1 for x in rows if x[4])} | "
+              f"عکسِ آخرِ دانلودشده: {got} از {len(with_photo)}\n"
+              f"🖼 contacts.html = صفحهٔ قابلِ کلیک (عکس + شماره + کدِ هر مخاطب)\n"
+              f"📄 contacts.csv = #، کد، نام، یوزرنیم، شماره، آی‌دی، ربات، مخاطبِ متقابل، عکس\n"
+              f"📁 photos/C-014.jpg = عکسِ آخرِ همان مخاطبی که کدش C-014 است"
+              f" (برای هر نفر فقط یک عکس)\n\n"
+              f"🔎 برای گرفتنِ *همهٔ* عکس‌های یک مخاطب، در ربات بنویس: /code C-014\n")
+    with open(os.path.join(tmpdir, "README.txt"), "w", encoding="utf-8") as f:
+        f.write(readme)
+    zpath = f"/tmp/acc_contacts_{uid}_{int(time.time())}.zip"
+    html_path = f"/tmp/acc_contacts_{uid}_{int(time.time())}.html"
+    try:
+        shutil.copyfile(os.path.join(tmpdir, "contacts.html"), html_path)
+    except Exception:
+        html_path = None
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for root, _d, fs in os.walk(tmpdir):
+            for fn in fs:
+                full = os.path.join(root, fn)
+                _acc_zip_add(z, full, os.path.relpath(full, tmpdir))   # ⚡ سریع‌تر
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    secs = int(time.time() - t0)
+    cap = (f"👥 **مخاطبینِ {owner}**\n"
+           f"📇 {_fa_num(len(users))} مخاطب · ☎️ {_fa_num(sum(1 for x in rows if x[4]))} با شماره\n"
+           f"📸 {_fa_num(got)} عکس (آخری از هر مخاطب)"
+           + (f" · ⚠️ {_fa_num(prog['fail'])} ناموفق" if prog.get("fail") else "")
+           + (f" · 🌊 {_fa_num(prog['flood'])} وقفه" if prog.get("flood") else "")
+           + f" · 🕒 {_acc_hms(secs)}\n"
+           f"🖼 contacts.html (کلیک‌کردنی) + CSV + JSON + photos/\n"
+           f"🔎 برای همهٔ عکس‌های یک نفر: `/code C-014`")
+    _job_update(jkey, extra="📤 در حال فرستادن…")
+    try:
+        if st:
+            await st.edit("📤 **در حال فرستادنِ فایلِ مخاطبین…**\n"
+                          "👥 %s مخاطب · 📸 %s عکس · 📦 %s"
+                          % (_fa_num(len(users)), _fa_num(got),
+                             _acc_hsize(os.path.getsize(zpath) if os.path.exists(zpath) else 0)),
+                          buttons=None)
+    except Exception:
+        pass
+    ok_send = await _acc_send_zip(admin, zpath, cap)()
+    try:
+        os.unlink(zpath)
+    except Exception:
+        pass
+    if html_path and os.path.exists(html_path):
+        try:
+            await client.send_file(
+                admin, html_path, force_document=True,
+                caption=("🖼 **نسخهٔ اچ‌تی‌ام‌الِ مخاطبین** — بازش کن؛ روی هر کس زدی، "
+                         "عکس و شماره و **کدش** را نشان می‌دهد.\n"
+                         "کد را در ربات بفرست (`/code C-014`) تا همهٔ عکس‌هایش بیاید."))
+        except Exception as ex:
+            log.warning("acc-html send: %s", str(ex)[:120])
+        try:
+            os.unlink(html_path)
+        except Exception:
+            pass
+    try:
+        if st:
+            await st.delete()
+    except Exception:
+        pass
+    _job_end(jkey, "✅ %s مخاطب · 📸 %s عکس" % (_fa_num(len(users)), _fa_num(got)))
+    try:
+        if st:
+            await st.edit(("✅ **فایلِ مخاطبین فرستاده شد.**\n"
+                           "👥 %s مخاطب · 📸 %s عکس · 🕒 %s"
+                           % (_fa_num(len(users)), _fa_num(got), _acc_hms(secs)))
+                          if ok_send else
+                          ("⚠️ فایل ساخته شد ولی **فرستادنش نشد** — دوباره بزن.\n"
+                           "👥 %s مخاطب · 📸 %s عکس" % (_fa_num(len(users)), _fa_num(got))),
+                          buttons=None)
+    except Exception:
+        pass
+    if cancelled.get("v"):
+        try:
+            await client.send_message(admin, "⏹ متوقف شد — فایلی که ساختم همان چیزهایی است "
+                                             "که تا این لحظه گرفته شد.")
+        except Exception:
+            pass
+    if not ok_send:
+        try:
+            await client.send_message(admin, "⚠️ ZIP فرستاده نشد (حجم یا خطای شبکه).")
+        except Exception:
+            pass
+    _ACC_BUSY.discard(key)
+    return True
+
+
+def _acc_file_uri(path) -> str:
+    """فایل → data-URI برای پخشِ مستقیم در HTML (ویس/ویدیو)."""
+    try:
+        import base64
+        ext = os.path.splitext(str(path))[1].lower()
+        mime = {".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/ogg",
+                ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+                ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+                ".gif": "image/gif", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".png": "image/png", ".webp": "image/webp"}.get(ext, "application/octet-stream")
+        with open(path, "rb") as f:
+            return "data:%s;base64,%s" % (mime, base64.b64encode(f.read()).decode())
+    except Exception:
+        return ""
+
+
+def _acc_hsize(n) -> str:
+    try:
+        n = int(n or 0)
+    except Exception:
+        return "؟"
+    if n >= 1024 * 1024:
+        return "%.1f مگ" % (n / (1024 * 1024))
+    if n >= 1024:
+        return "%d کیلو" % (n // 1024)
+    return "%d بایت" % n
+
+
+def _acc_name_of(ent) -> str:
+    """نامِ نمایشیِ یک کاربر/گروه/کانال."""
+    if ent is None:
+        return ""
+    try:
+        t = getattr(ent, "title", None)
+        if t:
+            return str(t)
+        n = ((getattr(ent, "first_name", "") or "") + " " +
+             (getattr(ent, "last_name", "") or "")).strip()
+        if n:
+            return n
+        un = getattr(ent, "username", None)
+        if un:
+            return "@" + str(un)
+        return str(getattr(ent, "id", "") or "")
+    except Exception:
+        return ""
+
+
+def _acc_standalone_html(txt, n_files=0) -> str:
+    """HTMLِ تنها (بدونِ پوشهٔ media/) — لینک‌های فایل باید راهنما بدهند، نه خطای 404."""
+    import html as _h
+    def _fix(mm):
+        nm = mm.group(1)
+        msg = ("📎 «%s» داخلِ فایلِ ZIP است.\n\n"
+               "برای باز کردنش: ZIP را دانلود کن، از حالتِ فشرده دربیار و "
+               "«...html» را کنارِ پوشهٔ media/ باز کن." % nm)
+        return ("href='#' title='داخلِ ZIP' onclick=\"alert('" +
+                _h.escape(msg, quote=True).replace("'", "\\'") + "');return false;\"")
+    try:
+        import re as _re
+        txt = _re.sub(r"href='media/([^']*)'", _fix, txt)
+    except Exception:
+        pass
+    box = ("<div class='warn' style='border-color:#e0b341;background:#2a2410'>"
+           "📦 <b>این نسخه فقط متن و عکس‌های کوچک است.</b> "
+           "فایل‌ها (ویس، عکسِ کامل، PDF و…) داخلِ همان فایلِ <b>ZIP</b> هستند"
+           + (" (%s فایل)" % _fa_num(n_files) if n_files else "") +
+           ". روی لینکِ ⬇️ بزنی، پیام می‌دهد که اسمِ فایل چیست تا در ZIP پیدایش کنی."
+           "</div>")
+    if "</div></div>" in txt:
+        txt = txt.replace("</div></div>", "</div>" + box + "</div>", 1)
+    elif "<h1>" in txt:
+        txt = txt.replace("<h1>", box + "<h1>", 1)
+    return txt
+
+
+def _acc_build_msgs_html(title, subtitle, items, thumbs=None, embeds=None) -> str:
+    """HTMLِ خودکفا برای تاریخچهٔ یک چت/سیو مسیج (متن + عکس‌های کوچک)."""
+    import html as _h
+    esc = _h.escape
+    thumbs = thumbs or {}
+    embeds = embeds or {}
+    cards = []
+    q = chr(34)
+    for it in items:
+        body = esc((it.get("text") or "")[:1200]).replace("\n", "<br>")
+        mfile = str(it.get("media") or "")
+        th = thumbs.get(mfile) or ""
+        kind = esc(str(it.get("kind") or ""))
+        tag = ("<div class='k'>" + kind + "</div>") if kind else ""
+        _o = bool(it.get("out"))
+        _snd = esc(str(it.get("sender") or ""))
+        dirb = ("<span class='ob'>📤 ارسالی</span>" if _o
+                else "<span class='ib'>📥 دریافتی</span>")
+        who = ("<span class='who'>" + (("من" if _o and not _snd else _snd)) + "</span>"
+               if (_snd or _o) else "")
+        img = ("<img loading=lazy src=" + q + th + q + ">") if th else ""
+        block = ""
+        if mfile:
+            # لینکِ فایل (داخلِ ZIP کار می‌کند) + نام و حجم
+            link = ("<a class='fl' href='media/" + esc(mfile) + "' download>" +
+                    "⬇️ " + esc(mfile) + " · " + _acc_hsize(it.get("size")) + "</a>")
+            emb = embeds.get(mfile) or ""
+            if emb.startswith("data:audio"):
+                block = ("<audio controls preload='none' src=" + q + emb + q +
+                         " style='width:100%;margin-top:7px'></audio>" + link)
+            elif emb.startswith("data:video"):
+                block = ("<video controls preload='none' src=" + q + emb + q +
+                         " style='width:100%;border-radius:11px;margin-top:7px'></video>" + link)
+            else:
+                block = link
+        elif kind:
+            block = ("<div class='fl2'>📎 در ZIP نیست (بالاتر از سقفِ حجم یا دانلود نشد)</div>")
+        cards.append("<div class='m " + ("o" if _o else "i") + "'>" + img +
+                     "<div class='h'>" + dirb + who + "<span class='dt'>" +
+                     esc(str(it.get("date") or "")) + "</span>" + tag + "</div>" +
+                     ("<div class='t'>" + body + "</div>" if body else "") +
+                     block + "</div>")
+    style = (
+        ":root{--bg:#0f1720;--card:#17222e;--tx:#e8eef5;--mut:#8fa3b8;--ac:#39c07a}"
+        "*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);"
+        "font-family:system-ui,'Segoe UI',Tahoma,sans-serif;padding:14px;line-height:1.75}"
+        "h1{font-size:18px;margin:0 0 4px}.sub{color:var(--mut);font-size:12px;margin-bottom:12px}"
+        ".m{background:var(--card);border:1px solid #22303e;border-radius:14px;padding:11px;"
+        "margin-bottom:9px}.m img{max-width:100%;border-radius:11px;display:block;margin:6px 0}"
+        ".h{color:var(--mut);font-size:11px;display:flex;gap:8px;align-items:center}"
+        ".k{background:#0b1219;color:var(--ac);border-radius:7px;padding:1px 7px;font-size:11px}"
+        ".ob,.ib{border-radius:7px;padding:1px 7px;font-size:11px;font-weight:700}"
+        ".ob{background:#12351f;color:#57d98a}.ib{background:#152a3d;color:#7fb6e8}"
+        ".who{color:#c8d6e5;font-size:11px}.dt{color:var(--mut);font-size:11px;"
+        "margin-inline-start:auto}"
+        ".m.i{border-inline-start:3px solid #2b5d86}.m.o{border-inline-start:3px solid #2f8f5b}"
+        ".t{font-size:14px;margin-top:6px;white-space:pre-wrap;word-break:break-word}"
+        ".top{position:sticky;top:0;background:var(--bg);padding-bottom:6px;z-index:2}"
+        ".fl{display:block;margin-top:7px;font-size:12px;color:var(--ac);text-decoration:none;"
+        "background:#0b1219;border-radius:9px;padding:8px 10px;word-break:break-all}"
+        ".fl2{margin-top:7px;font-size:12px;color:var(--mut);background:#0b1219;"
+        "border-radius:9px;padding:8px 10px}"
+        ".warn{background:#3a2a12;color:#f0c675;font-size:12px;border-radius:10px;"
+        "padding:9px 11px;margin-bottom:10px}")
+    # 📄 فهرستِ فایل‌های داخلِ ZIP (حتی اگر پوشهٔ media/ باز نشود، می‌دانی چی داری)
+    flist = ""
+    try:
+        rows_f = []
+        for it in items:
+            if not it.get("media"):
+                continue
+            rows_f.append("<li><b dir='ltr'>" + esc(str(it["media"])) + "</b> · " +
+                          _acc_hsize(it.get("size")) +
+                          (" · " + esc(str(it.get("kind") or ""))) + "</li>")
+        if rows_f:
+            flist = ("<details id='fl'><summary>📄 فایل‌های داخلِ این ZIP (" +
+                     _fa_num(len(rows_f)) + ")</summary><ul>" + "".join(rows_f) +
+                     "</ul></details>")
+    except Exception:
+        flist = ""
+    warnbox = ("<div id='zipwarn' style='display:none;border:2px solid #e05a5a;"
+               "background:#2b1414;color:#ffd9d9;padding:12px;border-radius:12px;"
+               "margin-bottom:12px'>⚠️ <b>این صفحه از داخلِ ZIP باز شده و پوشهٔ "
+               "media/ کنارش نیست.</b><br>روی فایلِ ZIP راست‌کلیک کن → "
+               "<b>Extract All</b> (کامل خارج کن) → بعد همین HTML را از پوشهٔ "
+               "خارج‌شده باز کن. آن‌وقت لینک‌های ⬇️ کار می‌کنند.</div>")
+    probe_js = ("(function(){var as=document.querySelectorAll(\"a.fl[href^='media/']\");"
+                "if(!as.length)return;var p=null;for(var i=0;i<as.length&&i<6;i++){"
+                "var h=as[i].getAttribute('href');"
+                "if(/[.](jpg|jpeg|png|gif|webp)$/i.test(h)){p=h;break;}}"
+                "if(!p)return;var im=new Image();"
+                "im.onerror=function(){var b=document.getElementById('zipwarn');"
+                "if(b){b.style.display='block';}};im.src=p;})();")
+    parts = [
+        "<!doctype html><html lang='fa' dir='rtl'><head><meta charset='utf-8'>",
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>",
+        "<title>" + esc(str(title)) + "</title><style>" + style + "</style></head><body>",
+        warnbox,
+        "<div class='top'><h1>" + esc(str(title)) + "</h1>",
+        "<div class='sub'>" + esc(str(subtitle)).replace("\n", "<br>") + "</div></div>",
+        flist,
+        "".join(cards) if cards else "<div class='sub'>پیامی در این بازه نبود.</div>",
+        "<script>" + probe_js + "</script>",
+        "</body></html>",
+    ]
+    return "".join(parts)
+
+
+async def _acc_history_job(uid, uc, mode, max_mb, peer="me", title=None, budget=None):
+    """خروجیِ یک چت (یا سیو مسیج) در ZIP + HTML — با بازهٔ زمانی و سقفِ رسانه.
+
+    budget: سقفِ زمانِ دانلودِ رسانه به **ثانیه**؛ None یا ۰ یا منفی = بدونِ سقف.
+    """
+    import tempfile
+    import zipfile
+    admin = _acc_admin()
+    key = (int(uid), "hist:%s" % peer)
+    if admin is None or key in _ACC_BUSY:
+        return
+    _ACC_BUSY.add(key)
+    t0 = time.time()
+    is_saved = (peer == "me")
+    st = None
+    try:
+        st = await client.send_message(admin, "⏳ دارم پیام‌ها را می‌خوانم…")
+    except Exception:
+        st = None
+    htkey = _acc_tok("hist", uid)          # کلیدِ یکتای همین خروجی
+    jkey = "hist:%s:%s" % (uid, str(peer))
+    _job_begin(jkey, "خروجیِ %s" % ("سیو مسیج" if peer == "me" else (title or str(peer))),
+               0, extra="در حال خواندن…")
+    days = 30 if mode == "month" else 365
+    cutoff = time.time() - days * 86400
+    # 🎯 هدف را درست حل کن: entity ← int ← get_entity (رشتهٔ عددی هم قبول)
+    target = peer
+    if isinstance(peer, str):
+        _p = peer.strip()
+        if _p.lstrip("-").isdigit():
+            target = int(_p)
+    if not hasattr(target, "id"):
+        try:
+            target = await uc.get_entity(target)
+        except Exception as _e:
+            log.warning("acc-hist entity(%s): %s", peer, str(_e)[:100])
+            target = int(peer) if str(peer).lstrip("-").isdigit() else peer
+    err_txt = ""
+    tmpdir = tempfile.mkdtemp(prefix="acc_h_")
+    mdir = os.path.join(tmpdir, "media")
+    os.makedirs(mdir, exist_ok=True)
+    items, lines, n_media, total_bytes, skipped = [], [], 0, 0, 0
+    try:
+        BUDGET = float(budget) if budget is not None else float(
+            os.getenv("ACC_HIST_BUDGET", "0") or 0)
+    except Exception:
+        BUDGET = 0.0
+    if BUDGET <= 0:            # ♾ بدونِ سقف
+        BUDGET = 0.0
+    P = {"cur": "", "flood": 0, "wait": 0, "stopped": "", "tmo": 0, "phase": "count",
+         "total_msgs": 0, "planned": 0, "files_done": 0, "files_total": 0,
+         "bytes_got": 0, "t_dl": time.time(), "t_count": time.time()}
+
+    def _pct():
+        """درصدِ واقعیِ **کار** (نه زمان): شمارش ۱۵٪ · دانلود ۷۵٪ · فایل ۵٪ · ارسال ۵٪."""
+        ph = P.get("phase") or "count"
+        if ph == "count":
+            tot = P.get("total_msgs") or 0
+            frac = (min(1.0, len(items) / tot) if tot else 0.0)
+            return 15.0 * frac
+        if ph == "read":
+            tot = P.get("total_msgs") or 0
+            frac = (min(1.0, len(items) / tot) if tot else 0.0)
+            return 15.0 + 0.0 * frac
+        if ph == "download":
+            ft = P.get("files_total") or 0
+            frac = (min(1.0, P.get("files_done", 0) / ft) if ft else 1.0)
+            return 15.0 + 75.0 * frac
+        if ph == "html":
+            return 88.0
+        if ph == "zip":
+            return 92.0
+        if ph == "upload":
+            return 95.0
+        return 0.0
+
+    def _live():
+        el = time.time() - t0
+        head = "💾 سیو مسیج" if is_saved else ("📂 " + str(title or peer))
+        pct = _pct()
+        tot = P.get("total_msgs") or 0
+        msg_line = ("💬 %s%s پیام" % (_fa_num(len(items)),
+                                      (" از " + _fa_num(tot)) if tot else ""))
+        ft = P.get("files_total") or 0
+        fd = P.get("files_done", 0)
+        if ft:
+            msg_line += " · 📎 %s از %s فایل (⏳ %s مانده)" % (
+                _fa_num(fd), _fa_num(ft), _fa_num(max(0, ft - fd)))
+        elif P.get("phase") in ("count", "read"):
+            msg_line += " · 📎 %s رسانه پیدا شد" % _fa_num(P.get("planned", 0))
+        out = ["⏳ **در حال خواندنِ %s**" % head, "",
+               "%s %d%%  (کارِ انجام‌شده)" % (_acc_bar(pct), int(pct)),
+               msg_line,
+               "📦 %s گرفته‌شده%s" % (_acc_hsize(P.get("bytes_got", 0)),
+                                     (" · ⏭ %s رد‌شده" % _fa_num(skipped)) if skipped else "")]
+        el_dl = max(0.001, time.time() - P.get("t_dl", time.time()))
+        if P.get("phase") == "download" and fd >= 3:
+            per = el_dl / fd
+            out.append("🚀 %s فایل/دقیقه · %s/ثانیه · ⌛ %s مانده"
+                       % (_fa_num(int(60 / per)) if per else "—",
+                          _acc_hsize(int(P.get("bytes_got", 0) / el_dl)),
+                          _acc_hms(per * max(0, ft - fd))))
+        if P["flood"]:
+            out.append("🌊 وقفهٔ تلگرام: %s بار%s"
+                       % (_fa_num(P["flood"]),
+                          (" · ⏳ " + _fa_num(P["wait"]) + " ثانیه صبر") if P["wait"] else ""))
+        if P["tmo"]:
+            out.append("⌛ کندیِ شبکه (تایم‌اوت): %s" % _fa_num(P["tmo"]))
+        ph = P.get("phase") or "count"
+        if ph == "html":
+            out.append("🖼 ساختِ صفحهٔ HTML و عکس‌های کوچک… (%s رسانه) — صبر کن"
+                       % _fa_num(P.get("mrecs", 0)))
+        elif ph == "zip":
+            _zn = P.get("zip_n") or 0
+            _zi = P.get("zip_i") or 0
+            out.append("📦 در حال فشرده‌سازیِ ZIP… %s"
+                       % (("%s از %s فایل" % (_fa_num(_zi), _fa_num(_zn))) if _zn else ""))
+        elif ph == "upload":
+            out.append("📤 در حال فرستادن به تلگرام…")
+        elif ph in ("count", "read"):
+            out.append("🔎 " + (P["cur"] or "خواندنِ فهرستِ پیام‌ها"))
+        else:
+            out.append("🔎 " + (P["cur"] or "دانلودِ رسانه‌ها"))
+        _p0 = P.get("phase")
+        if P.get("_last_ph") != _p0:
+            P["_last_ph"] = _p0
+            P["_ph_t"] = time.time()
+        _sp = time.time() - float(P.get("_ph_t") or time.time())
+        out.append("⏱ %s · %s · ⏳ در همین مرحله: %s"
+                   % (_acc_hms(el),
+                      ("از سقفِ " + _acc_hms(BUDGET)) if BUDGET > 0 else "♾ بدونِ سقف",
+                      _acc_hms(_sp)))
+        if _sp > 60 and _p0 in ("zip", "html", "json"):
+            out.append("ℹ️ ساختِ فایل طول کشیده؛ اگر بیشتر از ۳ دقیقه شد ⏹ را بزن و "
+                       "با «سقفِ رسانه» کمتر بگیر.")
+        elif _sp > 45 and _p0 == "upload":
+            out.append("ℹ️ آپلود روی این اینترنت کند است؛ متوقف نشده — صبر کن یا ⏹ بزن.")
+        if P["stopped"]:
+            out.append("⏹ " + P["stopped"])
+        return "\n".join(out)
+
+    async def _beat():
+        _dbg = {"n": 0}
+        while True:
+            try:
+                _job_update(jkey, done=len(items),
+                            extra="📎 %s/%s فایل · 📦 %s"
+                                  % (_fa_num(P.get("files_done", 0)),
+                                     _fa_num(P.get("files_total", 0)),
+                                     _acc_hsize(P.get("bytes_got", 0))))
+                if st:
+                    txt = _live()
+                    try:
+                        txt += "\n🔄 " + _acc_hms(time.time() - t0) + " · زنده"
+                    except Exception:
+                        pass
+                    await st.edit(txt, buttons=[[Button.inline(
+                        "⏹ توقف", ("ar:stoph:%s" % htkey).encode())]])
+            except Exception as _bx:                 # هرگز نمیرد
+                _dbg["n"] += 1
+                if _dbg["n"] in (1, 10, 100):
+                    log.warning("acc-beat: %s: %s", type(_bx).__name__, str(_bx)[:120])
+            await asyncio.sleep(float(os.getenv("ACC_BEAT_SEC", "2.5") or 2.5))
+
+    beat = asyncio.ensure_future(_beat())
+    sem = _acc_dl_sem()                        # ⚡ مشترک بینِ همهٔ کارها
+    dl_tasks, _futs = [], []
+    _ACC_TASKS[htkey] = _futs
+
+    def _want_stop():
+        # فقط «توقفِ دستیِ همین کار»؛ سقفِ زمان فقط جلوی رسانه‌های تازه را می‌گیرد
+        return htkey in _ACC_CANCEL
+
+    async def _dl_one(rec, m, size, fnm):
+        nonlocal n_media, total_bytes, skipped
+        async with sem:
+            if _want_stop():
+                skipped += 1
+                P["files_done"] += 1
+                return
+            P["cur"] = "دانلودِ %s%s" % (str(fnm)[:28],
+                                         " (%s)" % _acc_hsize(size) if size else "")
+            # نامِ فایل با پسوندِ درست (وگرنه «154857_» بی‌پسوند در ZIP می‌ماند)
+            _kind = rec.get("kind") or ""
+            _ext = {"🖼 عکس": ".jpg", "🎤 ویس": ".ogg",
+                    "🎞 ویدیو": ".mp4", "🎞 گیف": ".mp4"}.get(_kind, "")
+            if not _ext:
+                _ext = os.path.splitext(str(fnm))[1][:8] or ""
+            _stem = re.sub(r"[^0-9A-Za-z._-]", "_",
+                           os.path.splitext(os.path.basename(str(fnm)))[0])[:24] or ""
+            if len(re.sub(r"[^0-9A-Za-z]", "", _stem)) < 2:      # نامِ فارسی ⇒ نامِ نوع
+                _stem = {"🖼 عکس": "photo", "🎤 ویس": "voice", "🎞 ویدیو": "video",
+                         "🎞 گیف": "gif", "📎 فایل": "file"}.get(_kind, "file")
+            tgt = os.path.join(mdir, "%s_%s%s" % (m.id, _stem, (_ext or ".bin")))
+            got_p = None
+            for att in (1, 2):
+                try:
+                    got_p = await _acc_download_fast(uc, m, tgt)
+                    break
+                except FloodWaitError as fw:
+                    P["flood"] += 1
+                    w8 = min(int(getattr(fw, "seconds", 5) or 5), 60)
+                    P["wait"] = w8
+                    await asyncio.sleep(w8)
+                    P["wait"] = 0
+                except asyncio.TimeoutError:
+                    P["tmo"] += 1
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    if att == 2:
+                        break
+            if got_p and os.path.exists(got_p) and os.path.getsize(got_p) > 0:
+                rec["media"] = os.path.basename(got_p)
+                rec["size"] = int(os.path.getsize(got_p) or 0)
+                n_media += 1
+                total_bytes += rec["size"]
+                P["bytes_got"] = total_bytes
+            else:
+                skipped += 1
+                try:
+                    for f_ in (got_p, tgt):
+                        if f_ and os.path.exists(str(f_)):
+                            os.unlink(str(f_))
+                except Exception:
+                    pass
+            P["files_done"] += 1
+            P["cur"] = ""
+
+    try:
+        # ── مرحلهٔ ۱ (سریع): شمارشِ پیام‌ها و رسانه‌های همان بازه — بدونِ دانلود
+        P["phase"] = "count"
+        try:
+            _me0 = await uc.get_me()
+            me_name = ((getattr(_me0, "first_name", "") or "") + " " +
+                       (getattr(_me0, "last_name", "") or "")).strip()
+            if getattr(_me0, "username", None):
+                me_name += " @" + str(_me0.username)
+        except Exception:
+            me_name = ""
+        _scache = {}
+
+        async def _snd_name(mm, sid):
+            if sid and int(sid) in _scache:
+                return _scache[int(sid)]
+            nm = ""
+            try:
+                nm = _acc_name_of(getattr(mm, "sender", None))
+            except Exception:
+                nm = ""
+            if not nm and sid:
+                try:
+                    nm = _acc_name_of(await uc.get_entity(int(sid)))
+                except Exception:
+                    nm = str(sid)
+            if sid:
+                _scache[int(sid)] = nm
+            return nm
+
+        try:
+            _tt = await uc.get_messages(target, limit=0)
+            P["total_msgs"] = int(getattr(_tt, "total", 0) or 0)
+        except Exception:
+            P["total_msgs"] = 0
+        async for m in uc.iter_messages(target, limit=_ACC_MAX_SAVED):
+            if _want_stop():
+                P["stopped"] = "به دستورِ تو متوقف شد"
+                break
+            if BUDGET > 0 and not P.get("over_budget") and (time.time() - t0) > BUDGET:
+                P["over_budget"] = True
+                P["stopped"] = ("سقفِ زمان (%s) پر شد — رسانه‌های بعدی دانلود نشدند"
+                                % _acc_hms(BUDGET))
+            if not hasattr(m, "id"):
+                break
+            try:
+                dt = m.date.timestamp() if getattr(m, "date", None) else time.time()
+            except Exception:
+                dt = time.time()
+            if dt < cutoff:
+                break
+            body = (getattr(m, "raw_text", "") or "").strip()
+            _out = bool(getattr(m, "out", False))
+            _sid = 0
+            try:
+                _sid = int(getattr(m, "sender_id", None) or 0)
+            except Exception:
+                _sid = 0
+            if _sid == 0:
+                try:
+                    _fid = getattr(m, "from_id", None)
+                    _sid = int(getattr(_fid, "user_id", 0) or getattr(_fid, "channel_id", 0) or 0)
+                except Exception:
+                    _sid = 0
+            if _out:
+                _sname = me_name or "خودم"
+            else:
+                _sname = await _snd_name(m, _sid)
+            rec = {"id": m.id, "date": _ir_dt(dt).strftime("%Y-%m-%d %H:%M:%S"),
+                   "text": body, "media": None, "kind": None, "size": 0,
+                   "out": _out, "sender": _sname, "sender_id": _sid}
+            media = getattr(m, "media", None)
+            if media:
+                kind = ("🎤 ویس" if getattr(m, "voice", None)
+                        else "🎞 ویدیو" if getattr(m, "video", None)
+                        else "🎞 گیف" if getattr(m, "gif", None)
+                        else "🖼 عکس" if getattr(m, "photo", None)
+                        else "📎 فایل")
+                size = int(getattr(getattr(m, "file", None), "size", 0) or 0)
+                fnm = getattr(getattr(m, "file", None), "name", None) or kind
+                rec["kind"] = kind
+                rec["size"] = size
+                if (max_mb and size and size <= max_mb * 1024 * 1024
+                        and not P.get("over_budget")):
+                    P["planned"] += 1
+                    dl_tasks.append((rec, m, size, fnm))
+                else:
+                    skipped += 1
+            if items and len(items) % 60 == 0:
+                await asyncio.sleep(0)          # نوار زنده فرصتِ آپدیت بگیرد
+            items.append(rec)
+        P["files_total"] = len(dl_tasks)
+        # ── مرحلهٔ ۲: دانلودِ همهٔ رسانه‌ها (موازی)
+        P["phase"] = "download"
+        P["t_dl"] = time.time()
+        if dl_tasks:
+            _futs.extend(asyncio.ensure_future(_dl_one(r_, m_, s_, f_))
+                         for (r_, m_, s_, f_) in dl_tasks)
+            await asyncio.gather(*_futs, return_exceptions=True)
+        if htkey in _ACC_CANCEL:
+            P["stopped"] = "به دستورِ تو متوقف شد — بقیهٔ رسانه‌ها دانلود نشدند"
+        # 🧹 فایل‌های نیمه‌کاره/بی‌صاحب (بعد از توقف) پاک شوند
+        try:
+            used = {str(r.get("media")) for r in items if r.get("media")}
+            for fn_ in os.listdir(mdir):
+                if fn_ not in used:
+                    try:
+                        os.unlink(os.path.join(mdir, fn_))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    except FloodWaitError as ex:
+        w8 = int(getattr(ex, "seconds", 30) or 30)
+        err_txt = ("تلگرام گفت %s ثانیه صبر کن (FloodWait) — هر چه تا اینجا خوانده شد فرستاده "
+                   "می‌شود؛ چند دقیقه بعد دوباره بزن." % _fa_num(w8))
+        log.warning("acc-hist floodwait: %ss", w8)
+    except asyncio.CancelledError:
+        P["stopped"] = "به دستورِ تو متوقف شد"
+    except Exception as ex:
+        err_txt = "%s: %s" % (type(ex).__name__, str(ex)[:160])
+        log.warning("acc-hist read: %s", err_txt)
+    _ACC_TASKS.pop(htkey, None)
+    lines = []
+    for rec in items:                                # ساختِ فایلِ متنی بعد از دانلودها
+        _dir = "📤 ارسالی" if rec.get("out") else "📥 دریافتی"
+        _who = (" · از: " + str(rec.get("sender") or "؟")) if not rec.get("out") else \
+               (" · از: " + str(rec.get("sender") or "")) if rec.get("sender") else ""
+        lines.append("── #%s · %s · %s%s %s"
+                     % (rec["id"], rec["date"], _dir, _who,
+                        ("· " + rec["kind"]) if rec.get("kind") else ""))
+        if rec.get("text"):
+            lines.append(rec["text"][:2000])
+        if rec.get("media"):
+            lines.append("[رسانه: media/%s]" % rec["media"])
+    P["phase"] = "html"
+    if not me_name:
+        try:
+            me = await uc.get_me()
+            me_name = (getattr(me, "first_name", "") or "") + \
+                      (" @" + me.username if getattr(me, "username", None) else "")
+        except Exception:
+            me_name = str(uid)
+    if is_saved:
+        head_title = "💾 سیو مسیجِ " + me_name
+        base = "saved"
+    else:
+        head_title = "📂 %s" % (title or str(peer))
+        base = "chat"
+    _n_out = sum(1 for r_ in items if r_.get("out"))
+    _n_in = len(items) - _n_out
+    _senders = []
+    try:
+        _seen_s = set()
+        for r_ in items:
+            if not r_.get("out") and r_.get("sender") and r_["sender"] not in _seen_s:
+                _seen_s.add(r_["sender"])
+                _senders.append(str(r_["sender"]))
+    except Exception:
+        _senders = []
+    subtitle = ("بازه: %s روزِ گذشته · %s پیام (📤 %s ارسالی · 📥 %s دریافتی) · %s رسانه · برای: %s"
+                % (_fa_num(days), _fa_num(len(items)), _fa_num(_n_out), _fa_num(_n_in),
+                   _fa_num(n_media), me_name))
+    if _senders:
+        subtitle += "\n👥 فرستنده‌ها: " + " · ".join(_senders[:8]) + \
+                    (" و %s نفرِ دیگر" % _fa_num(len(_senders) - 8) if len(_senders) > 8 else "")
+    # ── عکسِ کوچک و پخش‌کننده‌های داخلِ HTML — با سقفِ زمانی و چند رشته ──
+    thumbs, embeds = {}, {}
+    _t_build = time.time()
+    BUILD_MAX = float(os.getenv("ACC_BUILD_SEC", "75") or 75)      # سقفِ زمانِ زیباسازی
+    try:
+        _embed_budget = float(os.getenv("ACC_EMBED_MB", "8") or 8) * 1024 * 1024
+    except Exception:
+        _embed_budget = 8 * 1024 * 1024
+    _mrecs = [r for r in items if r.get("media") and
+              os.path.exists(os.path.join(mdir, str(r["media"])))]
+    P["mrecs"] = len(_mrecs)
+    try:                                  # چتِ خیلی بزرگ ⇒ فقط لینک، بدونِ عکسِ داخلِ HTML
+        if len(items) > int(os.getenv("ACC_THUMB_MAX", "1500") or 1500):
+            _mrecs = []
+            P["mrecs"] = 0
+    except Exception:
+        pass
+
+    def _mk(rec):
+        """عکسِ کوچک / data-URI — در رشتهٔ جدا (PIL بلاک می‌کند)."""
+        pth = os.path.join(mdir, str(rec["media"]))
+        k = rec.get("kind") or ""
+        try:
+            if k == "🖼 عکس":
+                return ("thumb", str(rec["media"]), _acc_thumb_b64(pth, 260))
+            if k == "🎤 ویس" and _embed_budget > 0:
+                if os.path.getsize(pth) <= 2 * 1024 * 1024:
+                    return ("embed", str(rec["media"]), _acc_file_uri(pth))
+            elif k == "🎞 گیف" and _embed_budget > 0:
+                if os.path.getsize(pth) <= 3 * 1024 * 1024:
+                    return ("embed", str(rec["media"]), _acc_file_uri(pth))
+        except Exception:
+            return None
+        return None
+
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as _tp:
+            for res in _tp.map(_mk, _mrecs):
+                if time.time() - _t_build > BUILD_MAX:
+                    break
+                if not res:
+                    continue
+                kind_, nm_, val_ = res
+                if not val_:
+                    continue
+                if kind_ == "thumb":
+                    thumbs[nm_] = val_
+                elif _embed_budget > 0:
+                    embeds[nm_] = val_
+                    try:
+                        _embed_budget -= os.path.getsize(os.path.join(mdir, nm_))
+                    except Exception:
+                        _embed_budget = 0
+    except Exception as ex:
+        log.warning("hist thumbs: %s", str(ex)[:100])
+    P["phase"] = "html"
+    _job_update(jkey, extra="📦 ساختِ HTML/JSON…")
+
+    def _write_files():                       # ⚠️ سنگین: در رشتهٔ جدا اجرا می‌شود
+        P["phase"] = "html"
+        try:
+            html_txt = _acc_build_msgs_html(head_title, subtitle, items, thumbs, embeds)
+            with open(os.path.join(tmpdir, base + ".html"), "w", encoding="utf-8") as f:
+                f.write(html_txt)
+        except Exception as ex:
+            log.warning("hist html: %s", str(ex)[:120])
+        P["phase"] = "json"
+        with open(os.path.join(tmpdir, base + ".txt"), "w", encoding="utf-8") as f:
+            f.write(head_title + "\n" + subtitle + "\n\n")
+            f.write("\n".join(lines))
+        with open(os.path.join(tmpdir, base + ".json"), "w", encoding="utf-8") as f:
+            json.dump({"title": head_title, "owner": me_name, "owner_id": uid,
+                       "peer": str(peer), "days": days, "count": len(items),
+                       "media": n_media, "generated_at": datetime.utcnow().isoformat() + "Z",
+                       "messages": items}, f, ensure_ascii=False, indent=1)
+        P["phase"] = "zip"
+
+    try:
+        await _acc_to_thread(_write_files)
+    except Exception as ex:
+        log.warning("hist build: %s", str(ex)[:120])
+    # 🧹 نامِ فایل باید امن باشد — peer ممکن است object باشد نه عدد
+    _pid = getattr(peer, "id", None)
+    tag = re.sub(r"[^0-9A-Za-z_-]", "",
+                 str(_pid if _pid is not None else peer))[:40] or "chat"
+    zpath = "/tmp/acc_hist_%s_%s_%s.zip" % (uid, tag, int(time.time()))
+    html_path = "/tmp/acc_hist_%s_%s_%s.html" % (uid, tag, int(time.time()))
+    try:
+        _h_txt = open(os.path.join(tmpdir, base + ".html"), encoding="utf-8").read()
+        _h_txt = _acc_standalone_html(_h_txt, n_files=n_media)
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write(_h_txt)
+    except Exception:
+        html_path = None
+    P["phase"] = "zip"
+    _job_update(jkey, extra="📦 فشرده‌سازی…")
+
+    def _all_files():
+        out_ = []
+        for root, _d, fs in os.walk(tmpdir):
+            for fn in fs:
+                out_.append(os.path.join(root, fn))
+        return out_
+
+    def _do_zip(only_text=False):
+        files_ = _all_files()
+        if only_text:
+            files_ = [f_ for f_ in files_ if f_.lower().endswith((".txt", ".json"))]
+        P["zip_n"] = len(files_)
+        P["zip_i"] = 0
+        try:
+            zf = zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=1)
+        except TypeError:                   # پایتونِ قدیمی
+            zf = zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED)
+        with zf as z:
+            for full in files_:
+                _acc_zip_add(z, full, os.path.relpath(full, tmpdir))
+                P["zip_i"] = P.get("zip_i", 0) + 1
+
+    _tz = time.time()
+    try:
+        await asyncio.wait_for(_acc_to_thread(_do_zip),
+                               timeout=float(os.getenv("ACC_ZIP_WAIT", "240") or 240))
+    except asyncio.TimeoutError:
+        log.warning("hist zip timeout — نسخهٔ سبک ساخته می‌شود")
+        P["zip_note"] = "⏱ ساختِ ZIP طول کشید؛ نسخهٔ سبک (متن+JSON) فرستاده شد"
+        try:
+            await asyncio.wait_for(_acc_to_thread(lambda: _do_zip(True)), timeout=90)
+        except Exception as ex:
+            log.warning("hist zip light: %s", str(ex)[:120])
+    except Exception as ex:
+        log.warning("hist zip: %s", str(ex)[:120])
+    log.info("acc-hist zip: %.1fs · %s فایل", time.time() - _tz, len(_all_files()))
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    secs = int(time.time() - t0)
+    mbs = total_bytes / (1024 * 1024)
+    cap = ("%s\n🗓 %s روزِ گذشته · 💬 %s پیام (📤 %s · 📥 %s)\n"
+           "📎 %s رسانه (%.1f مگ) · ⏭ ردشده: %s\n"
+           "🕒 %s ثانیه\n🖼 %s.html (قابلِ کلیک) + %s.txt + %s.json + media/"
+           % (head_title, _fa_num(days), _fa_num(len(items)),
+              _fa_num(_n_out), _fa_num(_n_in),
+              _fa_num(n_media), mbs,
+              _fa_num(skipped), _fa_num(secs), base, base, base))
+    _ACC_CANCEL.pop(htkey, None)
+    _job_end(jkey, "✅ %s پیام · 📎 %s رسانه" % (_fa_num(len(items)), _fa_num(n_media)))
+    if P.get("flood"):
+        cap += "\n🌊 وقفهٔ تلگرام در این کار: %s بار" % _fa_num(P["flood"])
+    if P.get("tmo"):
+        cap += "\n⌛ دانلودِ کند/تایم‌اوت‌شده: %s فایل" % _fa_num(P["tmo"])
+    if P.get("stopped"):
+        cap += "\n⏹ " + P["stopped"]
+        cap += "\nℹ️ برای گرفتنِ بقیهٔ رسانه‌ها، دوباره همین چت را بزن (یا سقفِ حجم را کم کن)."
+    if err_txt:
+        cap += "\n⚠️ خطای خواندن: " + err_txt
+    if not items and not err_txt:
+        cap += "\nℹ️ در این بازه پیامی نبود (یا این چت برای این اکانت خواندنی نیست)."
+    P["phase"] = "upload"
+    _job_update(jkey, extra="📤 در حال فرستادن…")
+    if htkey in _ACC_CANCEL:
+        P["stopped"] = "به دستورِ تو متوقف شد"
+    ok_send = await _acc_send_zip(admin, zpath, cap)()
+    try:
+        beat.cancel()
+    except Exception:
+        pass
+    try:
+        os.unlink(zpath)
+    except Exception:
+        pass
+    if html_path and os.path.exists(html_path):
+        try:
+            await client.send_file(admin, html_path, force_document=True,
+                                   caption="🖼 نسخهٔ اچ‌تی‌ام‌الِ %s — بازش کن و بخوان." % head_title)
+        except Exception as ex:
+            log.warning("hist html send: %s", str(ex)[:120])
+        try:
+            os.unlink(html_path)
+        except Exception:
+            pass
+    try:
+        if st:
+            await st.edit(
+                ("✅ **%s** آماده شد و در پیامِ بالا فرستادم.\n"
+                 "💬 %s پیام · 📎 %s رسانه · 📦 %s · ⏱ %s"
+                 % (head_title, _fa_num(len(items)), _fa_num(n_media),
+                    _acc_hsize(total_bytes), _acc_hms(int(time.time() - t0))))
+                if ok_send else
+                ("⚠️ **%s** ساخته شد ولی **فرستادنش نشد** — دوباره بزن؛ اگر تکرار شد "
+                 "حجم را کم کن.\n💬 %s پیام · 📎 %s رسانه · 📦 %s"
+                 % (head_title, _fa_num(len(items)), _fa_num(n_media),
+                    _acc_hsize(total_bytes))),
+                buttons=None)
+    except Exception:
+        pass
+    _ACC_BUSY.discard(key)
+    return True
+
+
+async def _acc_saved_job(uid, uc, mode, max_mb, budget=None):
+    """سیو مسیج (یک ماه/یک سال)."""
+    return await _acc_history_job(uid, uc, mode, max_mb, peer="me", budget=budget)
+
+
+# ─── 📂 مرورِ چت‌های آخر: پیوی / ربات / کانال-گروه ──────────────────────
+ACC_KINDS = {"pm": "👤 پیوی", "bot": "🤖 ربات", "chan": "📢 کانال/گروه"}
+_ACC_DLGS = {}          # (uid, kind) → {"ts": ..., "items": [...]}
+_ACC_DLG_TTL = 900
+_ACC_SEL = {}           # (uid, peer) → {"mode": ..., "mb": ...}
+ACC_PER_PAGE = 10
+ACC_LIST_MAX = 100
+
+
+async def _acc_dialogs(uid, uc, kind, force=False):
+    """۱۰۰ چتِ آخرِ همان دسته (پیوی/ربات/کانال)."""
+    key = (int(uid), str(kind))
+    rec = _ACC_DLGS.get(key)
+    if rec and not force and (time.time() - rec.get("ts", 0)) < _ACC_DLG_TTL:
+        return rec["items"]
+    items = []
+    try:
+        async for d in uc.iter_dialogs(limit=600):
+            ent = getattr(d, "entity", None)
+            if ent is None:
+                continue
+            is_bot = bool(getattr(ent, "bot", False))
+            is_user = bool(getattr(d, "is_user", False))
+            is_chan = bool(getattr(d, "is_channel", False))
+            if kind == "bot" and not is_bot:
+                continue
+            if kind == "pm" and (is_bot or not is_user):
+                continue
+            if kind == "chan" and not is_chan:
+                continue
+            title = (getattr(ent, "title", None) or getattr(ent, "first_name", None)
+                     or str(getattr(d, "id", "")))
+            un = getattr(ent, "username", None)
+            items.append({"id": getattr(d, "id", None), "title": str(title),
+                          "un": un or "", "bot": is_bot, "ent": ent,
+                          "kind": ("bot" if is_bot else "chan" if is_chan else "pm")})
+            if len(items) >= ACC_LIST_MAX:
+                break
+    except Exception as ex:
+        log.warning("acc dialogs: %s", str(ex)[:120])
+    _ACC_DLGS[key] = {"ts": time.time(), "items": items}
+    return items
+
+
+def _fa_digits(s) -> str:
+    return str(s)
+
+
+def _acc_text_chats(uid, kind, page, items, lbl="") -> str:
+    per = ACC_PER_PAGE
+    pages = max(1, (len(items) + per - 1) // per)
+    page = max(0, min(page, pages - 1))
+    part = items[page * per:(page + 1) * per]
+    lines = ["📂 **%s — %s**\n" % (ACC_KINDS.get(kind, kind), lbl or _acc_label(uid)),
+             "📄 %s مورد · صفحهٔ %s از %s\n" % (_fa_num(len(items)), _fa_num(page + 1),
+                                                _fa_num(pages))]
+    if not part:
+        lines.append("چیزی پیدا نشد.")
+    for i, it in enumerate(part, page * per + 1):
+        un = (" (@" + it["un"] + ")") if it.get("un") else ""
+        lines.append("%s) %s%s" % (_fa_num(i), it["title"][:45], un))
+    lines.append("\nروی هر مورد بزن تا گذشته‌اش را فایل بگیری.")
+    return "\n".join(lines)
+
+
+def _acc_kb_chats(uid, kind, page, items):
+    per = ACC_PER_PAGE
+    pages = max(1, (len(items) + per - 1) // per)
+    page = max(0, min(page, pages - 1))
+    part = items[page * per:(page + 1) * per]
+    rows = []
+    for i, it in enumerate(part, page * per + 1):
+        rows.append([Button.inline(("%s) %s" % (_fa_num(i), it["title"]))[:58],
+                     ("ac:c:%s:%s:%s:%s" % (uid, it["id"], kind, page)).encode())])
+    nav = []
+    if page > 0:
+        nav.append(Button.inline("⬅️ صفحهٔ قبل", ("ac:l:%s:%s:%s" % (uid, kind, page - 1)).encode()))
+    if page + 1 < pages:
+        nav.append(Button.inline("صفحهٔ بعد ➡️", ("ac:l:%s:%s:%s" % (uid, kind, page + 1)).encode()))
+    if nav:
+        rows.append(nav)
+    rows.append([Button.inline("🔄 بازخوانی", ("ac:l:%s:%s:0:r" % (uid, kind)).encode()),
+                 Button.inline("🔙 دسته‌ها", ("ac:k:%s" % uid).encode())])
+    return rows
+
+
+ACC_TMO_STEPS = [0, 10, 30, 60, 180]      # دقیقه — ۰ = بدونِ سقف
+
+
+def _acc_tmo_label(minutes) -> str:
+    try:
+        m_ = int(minutes or 0)
+    except Exception:
+        m_ = 0
+    if m_ <= 0:
+        return "♾ بدونِ سقف"
+    if m_ >= 60 and m_ % 60 == 0:
+        return "%s ساعت" % _fa_num(m_ // 60)
+    return "%s دقیقه" % _fa_num(m_)
+
+
+def _acc_tmo_next(minutes) -> int:
+    try:
+        m_ = int(minutes or 0)
+    except Exception:
+        m_ = 0
+    if m_ in ACC_TMO_STEPS:
+        return ACC_TMO_STEPS[(ACC_TMO_STEPS.index(m_) + 1) % len(ACC_TMO_STEPS)]
+    return 0
+
+
+def _acc_sel(uid, peer):
+    st = _ACC_SEL.setdefault((int(uid), str(peer)), {"mode": "month", "mb": 20, "tmo": 0})
+    st.setdefault("tmo", 0)
+    return st
+
+
+def _acc_text_chat_menu(uid, peer, title) -> str:
+    st = _acc_sel(uid, peer)
+    mtxt = {"month": "📅 یک ماهِ گذشته", "year": "🗓 یک سالِ گذشته"}.get(st["mode"], st["mode"])
+    return ("📂 **%s**\n🧑 از اکانتِ: %s\n\n"
+            "حالت: %s\n📦 سقفِ رسانه: %s مگ\n⏱ سقفِ زمان: %s\n\n"
+            "۱) بازه را انتخاب کن  ۲) حجم را انتخاب کن  ۳) ▶️ بگیر"
+            % (title, _acc_label(uid), mtxt, _fa_num(st["mb"]),
+               _acc_tmo_label(st.get("tmo", 0))))
+
+
+def _acc_kb_chat_menu(uid, peer, title, kind, page):
+    st = _acc_sel(uid, peer)
+
+    def b(lbl, dat, on=False):
+        return Button.inline(("✅ " if on else "") + lbl, dat.encode())
+
+    return [
+        [b("📅 یک ماهِ گذشته", "ac:m:%s:%s:month" % (uid, peer), st["mode"] == "month"),
+         b("🗓 یک سالِ گذشته", "ac:m:%s:%s:year" % (uid, peer), st["mode"] == "year")],
+        [Button.inline("📦 سقفِ رسانه: %s مگ" % _fa_num(st["mb"]),
+                       ("ac:z:%s:%s:%s" % (uid, peer, st["mb"])).encode())],
+        [Button.inline("⏱ سقفِ زمان: %s" % _acc_tmo_label(st.get("tmo", 0)),
+                       ("ac:t:%s:%s:%s" % (uid, peer, st.get("tmo", 0))).encode())],
+        [Button.inline("▶️ بگیر و فایل بفرست",
+                       ("ac:go:%s:%s:%s:%s" % (uid, peer, st["mode"], st["mb"])).encode())],
+        [Button.inline("🔙 فهرست", ("ac:l:%s:%s:%s" % (uid, kind, page)).encode())],
+    ]
+
+
+def _acc_kb_kinds(uid):
+    return [[Button.inline("👤 پیوی‌ها", ("ac:l:%s:pm:0" % uid).encode())],
+            [Button.inline("🤖 ربات‌ها", ("ac:l:%s:bot:0" % uid).encode())],
+            [Button.inline("📢 کانال/گروه‌ها", ("ac:l:%s:chan:0" % uid).encode())],
+            [Button.inline("🔙 بازگشت", b"ar:home")]]
+
+
+@client.on(events.CallbackQuery(pattern=r"^ac:"))
+async def accc_cb(e):
+    """📂 مرورِ چت‌های آخر + خروجیِ گذشتهٔ هر چت."""
+    if e.sender_id not in ADMIN_IDS:
+        await e.answer("فقط مدیر.", alert=True)
+        return
+    parts = (e.data or b"").decode().split(":")
+    head = parts[1] if len(parts) > 1 else "home"
+    try:
+        if head == "home":
+            await e.edit("📂 **چت‌های آخر** — کدام اکانت؟",
+                         buttons=_acc_kb_pick("ac:acc"))
+            return
+        if head == "acc":
+            uid = int(parts[2])
+            uc, lbl = _acc_find(uid)
+            if uc is None:
+                await e.answer("این اکانت وصل نیست.", alert=True)
+                return
+            await e.edit("🧑 %s\n\nچه چیزی را ببینیم؟ (هر دسته ۱۰۰ موردِ آخر)" % lbl,
+                         buttons=_acc_kb_kinds(uid))
+            return
+        if head == "k":
+            uid = int(parts[2])
+            await e.edit("📂 دسته را انتخاب کن — از اکانتِ %s" % _acc_label(uid),
+                         buttons=_acc_kb_kinds(uid))
+            return
+        if head == "l":
+            uid, kind, page = int(parts[2]), parts[3], int(parts[4])
+            force = len(parts) > 5 and parts[5] == "r"
+            uc, lbl = _acc_find(uid)
+            if uc is None:
+                await e.answer("این اکانت وصل نیست.", alert=True)
+                return
+            await e.answer("⏳ خواندنِ فهرست…")
+            items = await _acc_dialogs(uid, uc, kind, force=force)
+            await e.edit(_acc_text_chats(uid, kind, page, items, lbl),
+                         buttons=_acc_kb_chats(uid, kind, page, items))
+            return
+        if head == "c":
+            uid, peer, kind, page = int(parts[2]), parts[3], parts[4], int(parts[5])
+            items = _ACC_DLGS.get((uid, kind), {}).get("items") or []
+            title = next((it["title"] for it in items if str(it["id"]) == str(peer)), str(peer))
+            _acc_sel(uid, peer)
+            await e.edit(_acc_text_chat_menu(uid, peer, title),
+                         buttons=_acc_kb_chat_menu(uid, peer, title, kind, page))
+            return
+        if head == "m":
+            uid, peer, mode = int(parts[2]), parts[3], parts[4]
+            st = _acc_sel(uid, peer)
+            st["mode"] = mode if mode in ("month", "year") else "month"
+            await e.answer("✅ " + ("یک ماه" if st["mode"] == "month" else "یک سال"))
+            items = _ACC_DLGS.get((uid, "pm"), {}).get("items") or []
+            title = str(peer)
+            await e.edit(_acc_text_chat_menu(uid, peer, title),
+                         buttons=_acc_kb_chat_menu(uid, peer, title, "pm", 0))
+            return
+        if head == "z":
+            uid, peer, mb = int(parts[2]), parts[3], int(parts[4])
+            nxt = {5: 20, 20: 50, 50: 100, 100: 200, 200: 0, 0: 5}.get(mb, 20)
+            _acc_sel(uid, peer)["mb"] = nxt
+            await e.answer("📦 %s" % (str(nxt) + " مگ" if nxt else "بدونِ رسانه"))
+            await e.edit(_acc_text_chat_menu(uid, peer, str(peer)),
+                         buttons=_acc_kb_chat_menu(uid, peer, str(peer), "pm", 0))
+            return
+        if head == "t":
+            uid, peer = int(parts[2]), parts[3]
+            cur = int(parts[4]) if len(parts) > 4 and parts[4].lstrip("-").isdigit() else 0
+            nxt = _acc_tmo_next(cur)
+            _acc_sel(uid, peer)["tmo"] = nxt
+            await e.answer("⏱ " + _acc_tmo_label(nxt) +
+                           (" — همهٔ رسانه‌ها دانلود می‌شوند" if nxt <= 0 else ""))
+            await e.edit(_acc_text_chat_menu(uid, peer, str(peer)),
+                         buttons=_acc_kb_chat_menu(uid, peer, str(peer), "pm", 0))
+            return
+        if head == "go":
+            uid, peer = int(parts[2]), parts[3]
+            mode = parts[4] if len(parts) > 4 else "month"
+            mb = int(parts[5]) if len(parts) > 5 else 20
+            uc, lbl = _acc_find(uid)
+            if uc is None:
+                await e.answer("این اکانت وصل نیست.", alert=True)
+                return
+            items = _ACC_DLGS.get((uid, "pm"), {}).get("items") or []
+            all_items = []
+            for (_u, _k), rec in list(_ACC_DLGS.items()):
+                if _u == uid:
+                    all_items.extend(rec.get("items") or [])
+            hit = next((it for it in all_items if str(it["id"]) == str(peer)), None)
+            title = (hit or {}).get("title") or str(peer)
+            tgt = (hit or {}).get("ent") or peer
+            await e.answer("در حال ساختِ فایل…")
+            _tmo = int(_acc_sel(uid, peer).get("tmo") or 0)
+            asyncio.ensure_future(_acc_history_job(uid, uc, mode, mb, peer=tgt, title=title,
+                                                   budget=_tmo * 60))
+            await e.edit("⏳ خروجیِ «%s» در حال ساخت است — فایل که آماده شد می‌فرستم." % title,
+                         buttons=[[Button.inline("🔙 بازگشت", b"ac:home")]])
+            return
+        await e.answer("؟")
+    except Exception as ex:
+        log.warning("accc-cb: %s", str(ex)[:160])
+        try:
+            await e.answer("⚠️ %s: %s" % (type(ex).__name__, str(ex)[:110]), alert=True)
+        except Exception:
+            pass
+
+
+def _acc_attach_saved(uid, uc):
+    """سیو مسیجِ زنده: هر پیامِ تازه در Saved Messages ثبت می‌شود."""
+    uc = _rev_real(uc)
+    if uc is None or getattr(uc, "_acc_saved_attached", False):
+        return False
+    try:
+        if str(uid) not in (ACC_CFG.get("saved") or {}):
+            return False
+    except Exception:
+        return False
+
+    async def _h(e):
+        try:
+            st = (ACC_CFG.get("saved") or {}).get(str(uid)) or {}
+            if st.get("mode") != "live":
+                return
+            if not getattr(e, "is_private", False):
+                return
+            m = getattr(e, "message", None)
+            if m is None or getattr(m, "action", None):
+                return
+            me = int(getattr(uc, "_review_me", 0) or 0)
+            if me and int(getattr(e, "chat_id", 0) or 0) != me:
+                return
+            body = (getattr(m, "raw_text", "") or "").strip()
+            media = getattr(m, "media", None)
+            head = (f"💾 سیو مسیج · 🕒 {_ir_hhmm()}\n"
+                    f"🧑 حسابِ: {_acc_label(uid, uc)}")
+            admin = _acc_admin()
+            # رسانه → بخشِ «عکس‌های دانلودی»
+            if media:
+                size = int(getattr(getattr(m, "file", None), "size", 0) or 0)
+                cap_mb = int(st.get("max_mb", 20) or 0)
+                done = False
+                if cap_mb and (not size or size <= cap_mb * 1024 * 1024):
+                    cfgm = GROUP_CFG.get("media") or {}
+                    try:
+                        path = await uc.download_media(m)
+                        if path:
+                            if cfgm.get("chat"):
+                                try:
+                                    await client.send_file(int(cfgm["chat"]), path,
+                                                           caption=head, reply_to=cfgm.get("topic"))
+                                    done = True
+                                except Exception:
+                                    pass
+                            for aid in list(ADMIN_IDS)[:3]:
+                                try:
+                                    await client.send_file(int(aid), path, caption=head)
+                                    done = True
+                                except Exception:
+                                    pass
+                            try:
+                                os.unlink(path)
+                            except Exception:
+                                pass
+                    except Exception:
+                        pass
+                if not done and admin:
+                    try:
+                        await client.send_message(
+                            admin, head + f"\n📎 رسانه (بالاتر از سقفِ {_fa_num(cap_mb)} مگ یا ناموفق)")
+                    except Exception:
+                        pass
+                return
+            if not body:
+                return
+            cfg = GROUP_CFG.get("review") or {}
+            txt = head + "\n─────────\n" + body[:2500]
+            if cfg.get("chat"):
+                try:
+                    await client.send_message(int(cfg["chat"]), txt[:3800],
+                                              reply_to=cfg.get("topic"), link_preview=False)
+                    return
+                except Exception:
+                    pass
+            if admin:
+                try:
+                    await client.send_message(admin, txt[:3800], link_preview=False)
+                except Exception:
+                    pass
+        except Exception as ex:
+            log.warning("acc-saved-live: %s", str(ex)[:120])
+
+    try:
+        uc.add_event_handler(_h, events.NewMessage())
+        uc._acc_saved_attached = True
+        print(f"[acc] سیو مسیجِ زنده برای {uid} وصل شد ✅", flush=True)
+        return True
+    except Exception:
+        return False
+
+
+def _acc_restore():
+    """بعد از هر اتصال: سیو مسیجِ زنده‌ای که روشن بوده دوباره وصل شود."""
+    n = 0
+    try:
+        for uid, c, _lbl in _acc_accounts(include_admin=False):
+            if _acc_attach_saved(uid, c):
+                n += 1
+    except Exception:
+        pass
+    return n
+
+
+@client.on(events.NewMessage(pattern=r"^/code(?:\s+(.+))?$"))
+async def cmd_code(e):
+    """🔎 /code C-014 (یا /code 1097511629 / /code @username) — همهٔ عکس‌های آن مخاطب."""
+    import tempfile
+    try:
+        if e.sender_id not in ADMIN_IDS:
+            return
+        if not e.is_private:
+            await e.reply("🔎 این دستور فقط در پیویِ خودت کار می‌کند.")
+            return
+        arg = (e.pattern_match.group(1) or "").strip()
+        arg = arg.replace("\u200c", " ").replace("\u200f", " ").replace("\u200e", " ")
+        arg = arg.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+        codes = ACC_CFG.get("codes") or {}
+        if not codes:                       # بعد از ری‌استارت، حافظه را از فایل بخوان
+            try:
+                _acc_load()
+                codes = ACC_CFG.get("codes") or {}
+            except Exception:
+                codes = {}
+        if not arg:
+            await e.reply("🔎 کد، آیدی یا یوزرنیمِ مخاطب را بده:\n"
+                          "• `/code C-014` (کدِ داخلِ فایلِ HTML)\n"
+                          "• `/code 1097511629` (آیدیِ عددی — همیشه کار می‌کند)\n"
+                          "• `/code @username`\n"
+                          "کد را از `contacts.html` (یا ستونِ «کد» در CSV) بردار.")
+            return
+        toks = [t for t in re.split(r"[\s,،=/]+", arg) if t]
+        code, num, uname = "", 0, ""
+        for t in toks:
+            tu = t.upper()
+            if tu.startswith("C-") and tu[2:].isdigit():
+                code = "C-%03d" % int(tu[2:])
+            elif tu.startswith("C") and tu[1:].isdigit():
+                code = "C-%03d" % int(tu[1:])
+            elif t.isdigit() and len(t) >= 6:
+                num = int(t)
+            elif t.isdigit():
+                code = "C-%03d" % int(t)
+            elif t.startswith("@"):
+                uname = t
+        rec, uc, how = {}, None, ""
+        if code:
+            rec = codes.get(code) or {}
+            if rec:
+                how = "کدِ " + code
+        if num:                                    # آیدیِ عددی — بدونِ نیاز به حافظه
+            if rec and int(rec.get("user_id") or 0) != num:
+                rec = {}
+            rec = {"uid": int(rec.get("uid") or ACC_CFG.get("last_uid") or 0),
+                   "user_id": num, "name": ""}
+            how = "آیدیِ عددی"
+        for u_, c_, _l in _acc_accounts(include_admin=False):
+            if uc is None and (not rec or not rec.get("uid") or int(rec["uid"]) == int(u_)):
+                uc = c_
+            if rec and rec.get("uid") and int(rec["uid"]) == int(u_):
+                uc = c_
+        if uname:
+            for u_, c_, _l in _acc_accounts(include_admin=False):
+                try:
+                    ent = await c_.get_entity(uname)
+                    rec = {"uid": int(u_), "user_id": int(ent.id),
+                           "name": (getattr(ent, "first_name", "") or uname)}
+                    uc, how = c_, "یوزرنیم"
+                    break
+                except Exception:
+                    continue
+        if not rec or not rec.get("user_id"):
+            n_codes = len(codes)
+            rng = ""
+            try:
+                nums = [int(k.split("-")[1]) for k in codes if k.startswith("C-")]
+                if nums:
+                    rng = " (از C-%03d تا C-%03d)" % (min(nums), max(nums))
+            except Exception:
+                rng = ""
+            await e.reply(
+                "⛔ `%s` را نشناختم.\n"
+                "📦 الان %s کد در حافظه دارم%s%s\n\n"
+                "👉 راهِ مطمئن: در فایلِ `contacts.html` روی همان شخص بزن و خطِ دومِ "
+                "«اگر ربات کد را نشناخت» را بفرست: `/code <آیدیِ عددی>`.\n"
+                "👉 یا یک‌بار `/acc` → «خروجیِ مخاطبین» را بزن تا کدها دوباره ساخته شوند."
+                % (arg[:40], _fa_num(n_codes), rng,
+                   (" · آخرین خروجی: " + str(ACC_CFG.get("last_owner")) if ACC_CFG.get("last_owner") else "")))
+            return
+        user_id = int(rec.get("user_id") or 0)
+        nm = rec.get("name") or str(user_id)
+        raw = code or str(user_id)          # برای نمایش و کلیدِ کار
+        _job_begin("code:%s" % raw, "عکس‌های %s" % nm, 0, extra="در حال گرفتنِ فهرست…")
+        st = await e.reply(f"⏳ دارم عکس‌های «{nm}» (`{raw}`) را می‌آورم…")
+
+        async def _ent_of(acc, uid_):
+            """کاربر را با هر راهی که شد پیدا کن (آیدیِ خالی access_hash ندارد)."""
+            for how in ("get_input_entity", "get_entity"):
+                try:
+                    return await getattr(acc, how)(uid_)
+                except Exception:
+                    pass
+            try:                              # از فهرستِ مخاطبینِ همین اکانت
+                from telethon.tl.functions.contacts import GetContactsRequest
+                res = await acc(GetContactsRequest(hash=0))
+                for u_ in (getattr(res, "users", None) or []):
+                    if int(getattr(u_, "id", 0) or 0) == int(uid_):
+                        return u_
+            except Exception:
+                pass
+            return uid_
+
+        # 🔎 همهٔ اکانت‌های متصل را امتحان کن: ممکن است عکس فقط برای یکی باز باشد
+        _cands = []
+        try:
+            for _u, _c, _l in _acc_accounts(include_admin=False):
+                _cands.append((int(_u), _c, str(_l or _u)))
+            if rec.get("uid"):
+                _cands.sort(key=lambda t: 0 if t[0] == int(rec["uid"]) else 1)
+        except Exception:
+            _cands = []
+        photos, uc_used, lbl_used, _tried = [], None, "", []
+        for _u, _c, _l in _cands:
+            try:
+                _ent = await _ent_of(_c, user_id)
+                _ph = await _c.get_profile_photos(_ent, limit=100)
+            except Exception as _ex:
+                _tried.append("%s: %s" % (_l, type(_ex).__name__))
+                continue
+            if not _ph:                       # مسیرِ پشتیبان
+                try:
+                    from telethon.tl.functions.photos import GetUserPhotosRequest
+                    _r = await _c(GetUserPhotosRequest(user_id=_ent, offset=0,
+                                                      max_id=0, limit=100))
+                    _ph = getattr(_r, "photos", None) or []
+                except Exception:
+                    _ph = []
+            if _ph:
+                photos, uc_used, lbl_used = list(_ph), _c, _l
+                break
+            _tried.append(_l + ": بدونِ عکس")
+        if not photos:
+            await st.edit(
+                ("🖼 «%s» (`%s`) روی هیچ‌کدام از اکانت‌های متصل عکسِ پروفایل ندارد.\n"
+                 "🧑 اکانت‌هایی که چک شد: %s\n"
+                 "ℹ️ اگر خودت با تلگرام عکسش را می‌بینی، یعنی آن عکس برای این اکانت‌ها "
+                 "قابلِ دیدن نیست (پرایوسی/بلاک) — با اکانتی که عکس را می‌بیند وصل شو "
+                 "و دوباره بزن.")
+                % (nm, raw, " · ".join(_tried[:6]) or "—"))
+            return
+        uc = uc_used
+        paths = []
+        tmpd = tempfile.mkdtemp(prefix="code_")
+        _sem = asyncio.Semaphore(ACC_PHOTO_W)      # ⚡ همهٔ عکس‌ها همزمان
+
+        async def _grab(i, ph):
+            async with _sem:
+                try:
+                    p_ = await uc.download_media(
+                        ph, file=os.path.join(tmpd, f"{raw}_{i:02d}.jpg"))
+                    return p_
+                except Exception:
+                    return None
+
+        _got = await asyncio.gather(
+            *[_grab(i, ph) for i, ph in enumerate(list(photos)[:30], 1)],
+            return_exceptions=True)
+        paths = [p_ for p_ in _got if isinstance(p_, str) and os.path.exists(p_)]
+        if not paths:
+            await st.edit(f"⚠️ عکس پیدا شد ({len(photos)}) ولی دانلود نشد.")
+            shutil.rmtree(tmpd, ignore_errors=True)
+            return
+        _job_update("code:%s" % raw, done=len(paths), total=len(paths),
+                    extra="🖼 %s عکس" % _fa_num(len(paths)))
+        _job_end("code:%s" % raw, "✅ %s عکس" % _fa_num(len(paths)))
+        await st.edit(f"🖼 «{nm}» (`{raw}`) — {_fa_num(len(paths))} عکس از "
+                      f"{_fa_num(len(photos))} عکسِ پروفایل.\n"
+                      f"🧑 از اکانتِ: {lbl_used}")
+        for k in range(0, len(paths), 10):     # آلبوم‌های ۱۰تایی
+            chunk = paths[k:k + 10]
+            try:
+                await client.send_file(int(e.sender_id), chunk,
+                                       caption=(f"🖼 {nm} · `{raw}`" if k == 0 else ""))
+            except Exception:
+                for p_ in chunk:
+                    try:
+                        await client.send_file(int(e.sender_id), p_,
+                                               caption=(f"🖼 {nm} · `{raw}`"))
+                    except Exception:
+                        pass
+        shutil.rmtree(tmpd, ignore_errors=True)
+    except Exception as ex:
+        log.warning("cmd_code: %s", str(ex)[:160])
+        try:
+            await e.reply(f"⚠️ خطا: {type(ex).__name__}: {str(ex)[:140]}")
+        except Exception:
+            pass
+
+
+async def cmd_acc(e):
+    """🗂 پنلِ بررسیِ اکانت‌ها (فقط مدیر، فقط پیوی)."""
+    try:
+        if e.sender_id not in ADMIN_IDS:
+            return
+        if not e.is_private:
+            await e.reply("🗂 این پنل فقط در پیویِ خودت باز می‌شود.")
+            return
+        await e.reply(_acc_text_home(), buttons=_acc_kb_home(), link_preview=False)
+    except Exception as ex:
+        try:
+            await e.reply(f"⚠️ خطا: {type(ex).__name__}: {str(ex)[:160]}")
+        except Exception:
+            pass
+
+
+@client.on(events.CallbackQuery(pattern=r"^ar:"))
+async def acc_cb(e):
+    if e.sender_id not in ADMIN_IDS:
+        await e.answer("فقط مدیر.", alert=True)
+        return
+    parts = (e.data or b"").decode().split(":")
+    head = parts[1] if len(parts) > 1 else "home"
+    try:
+        if head == "home":
+            _acc_restore()
+            await e.edit(_acc_text_home(), buttons=_acc_kb_home())
+            return
+        if head == "c":
+            await e.edit("👥 **خروجیِ مخاطبین** — کدام اکانت؟",
+                         buttons=_acc_kb_pick("ar:cu"))
+            return
+        if head == "s":
+            await e.edit("💾 **سیو مسیج** — کدام اکانت؟",
+                         buttons=_acc_kb_pick("ar:su"))
+            return
+        if head == "stoph":
+            _k = parts[2] if len(parts) > 2 else ("hist:%s" % parts[1])
+            _ACC_CANCEL[_k] = time.time()
+            _n = 0
+            for _t in list(_ACC_TASKS.get(_k) or []):
+                try:
+                    if _t and not _t.done():
+                        _t.cancel()
+                        _n += 1
+                except Exception:
+                    pass
+            await e.answer("⏹ توقف ثبت شد — همین حالا می‌ایستم و آنچه جمع شده را "
+                           "می‌فرستم", alert=True)
+            try:
+                await e.edit("⏹ **متوقف شد.** دنبالِ چیزِ جدید نمی‌روم؛ دارم فایلِ "
+                             "همان چیزهایی که تا این لحظه گرفتم را می‌سازم و می‌فرستم."
+                             + ("\n✂️ %s دانلودِ در جریان لغو شد." % _fa_num(_n) if _n else ""),
+                             buttons=None)
+            except Exception:
+                pass
+            return
+        if head == "stopc":
+            _k = parts[2] if len(parts) > 2 else ("contacts:%s" % parts[1])
+            _ACC_CANCEL[_k] = time.time()
+            _n = 0
+            for _t in list(_ACC_TASKS.get(_k) or []):
+                try:
+                    if _t and not _t.done():
+                        _t.cancel()
+                        _n += 1
+                except Exception:
+                    pass
+            await e.answer("⏹ توقف ثبت شد — همین حالا ایستادم و آنچه گرفتم را می‌فرستم",
+                           alert=True)
+            try:
+                await e.edit("⏹ **متوقف شد.** دنبالِ عکسِ جدید نمی‌روم؛ فایلِ همان "
+                             "%s عکسی که گرفتم را می‌سازم و می‌فرستم." % _fa_num(_n),
+                             buttons=None)
+            except Exception:
+                pass
+            return
+        if head == "code":
+            await e.edit("🔎 **گرفتنِ همهٔ عکس‌های یک مخاطب**\n\n"
+                         "۱) از «👥 خروجیِ مخاطبین» فایلِ `contacts.html` را بگیر\n"
+                         "۲) روی مخاطب بزن — کدش را نشان می‌دهد (مثل `C-014`)\n"
+                         "۳) در همین پیوی بنویس: `/code C-014`\n\n"
+                         "همهٔ عکس‌های پروفایلِ آن شخص می‌آید.",
+                         buttons=[[Button.inline("🔙 بازگشت", b"ar:home")]])
+            return
+        if head == "l":
+            await e.edit("⏳ **سیو مسیج از این‌جا به بعد** — کدام اکانت زنده ثبت شود؟",
+                         buttons=_acc_kb_pick("ar:lu"))
+            return
+        if head == "lu":
+            uid = int(parts[2])
+            uc, lbl = _acc_find(uid)
+            if uc is None:
+                await e.answer("این اکانت وصل نیست.", alert=True)
+                return
+            cur = (ACC_CFG.setdefault("saved", {})).setdefault(
+                str(uid), {"mode": "off", "max_mb": 20})
+            cur["mode"] = "live"
+            _acc_save()
+            ok_ = _acc_attach_saved(uid, uc)
+            await e.answer("✅ زنده فعال شد" if ok_ else "✅ از قبل فعال بود")
+            await e.edit(_acc_text_saved(uid, lbl), buttons=_acc_kb_saved(uid))
+            return
+        if head == "cu":
+            uid = int(parts[2])
+            uc, lbl = _acc_find(uid)
+            if uc is None:
+                await e.answer("این اکانت وصل نیست.", alert=True)
+                return
+            await e.edit(
+                "👥 **خروجیِ مخاطبینِ %s**\n\n"
+                "با عکس بگیرم یا بی‌عکس؟\n"
+                "• 📸 با عکس: عکسِ آخرِ هر مخاطب هم می‌آید (کندتر — هر نفر یک درخواست)\n"
+                "• ⚡ بدونِ عکس: خیلی سریع‌تر (فقط نام/شماره/کد)" % lbl,
+                buttons=[[Button.inline("📸 با عکس", ("ar:cwp:%d" % uid).encode())],
+                         [Button.inline("⚡ بدونِ عکس (سریع)", ("ar:cn:%d" % uid).encode())],
+                         [Button.inline("🔙 بازگشت", b"ar:c")]])
+            return
+        if head == "cwp":
+            uid = int(parts[2])
+            await e.edit("📸 **چند نفر عکس داشته باشند؟**\n"
+                         "«جدیدترین‌ها» = کسانی که در چت‌های آخر بالای فهرست‌اند.",
+                         buttons=[
+                             [Button.inline("👥 همهٔ مخاطبین", ("ar:cp:%d:full" % uid).encode())],
+                             [Button.inline("½ نصفِ جدیدترین‌ها", ("ar:cp:%d:half" % uid).encode())],
+                             [Button.inline("⅓ یک‌سومِ جدیدترین‌ها", ("ar:cp:%d:third" % uid).encode())],
+                             [Button.inline("¼ یک‌چهارمِ جدیدترین‌ها", ("ar:cp:%d:quarter" % uid).encode())],
+                             [Button.inline("🔙 بازگشت", ("ar:cu:%d" % uid).encode())]])
+            return
+        if head in ("cp", "cn"):
+            uid = int(parts[2])
+            uc, lbl = _acc_find(uid)
+            if uc is None:
+                await e.answer("این اکانت وصل نیست.", alert=True)
+                return
+            if head == "cn":
+                wp, fr, fname = False, 1.0, "بدونِ عکس"
+            else:
+                cde = parts[3] if len(parts) > 3 else "full"
+                wp = True
+                fr = {"full": 1.0, "half": 0.5, "third": 1 / 3,
+                      "quarter": 0.25}.get(cde, 1.0)
+                fname = {"full": "با عکس — همه", "half": "با عکس — نصفِ جدیدترین",
+                         "third": "با عکس — یک‌سومِ جدیدترین",
+                         "quarter": "با عکس — یک‌چهارمِ جدیدترین"}.get(cde, "با عکس")
+            await e.answer("در حال ساختِ فایل…")
+            asyncio.ensure_future(_acc_contacts_job(uid, uc, with_photo=wp, fraction=fr))
+            await e.edit("⏳ خروجیِ مخاطبینِ %s (%s) در حال ساخت است — نوارِ پیشرفت "
+                         "همین‌جا به‌روز می‌شود." % (lbl, fname),
+                         buttons=[[Button.inline("📊 وضعیت", b"ar:jobs")]])
+            return
+        if head == "jobs":
+            await e.edit(_job_list_text(),
+                         buttons=[[Button.inline("🔄 به‌روزرسانی", b"ar:jobs")],
+                                  [Button.inline("🔙 پنل", b"ar:home")]])
+            return
+        if head == "su":
+            uid = int(parts[2])
+            uc, lbl = _acc_find(uid)
+            if uc is None:
+                await e.answer("این اکانت وصل نیست.", alert=True)
+                return
+            await e.edit(_acc_text_saved(uid, lbl), buttons=_acc_kb_saved(uid))
+            return
+        if head == "m":
+            uid, mode = int(parts[2]), parts[3]
+            cur = (ACC_CFG.setdefault("saved", {})).setdefault(str(uid), {"mode": "off", "max_mb": 20})
+            cur["mode"] = mode if mode in ("live", "month", "year") else "off"
+            _acc_save()
+            if cur["mode"] == "live":
+                _acc_attach_saved(uid, _acc_find(uid)[0])
+            await e.answer("✅ ثبت شد")
+            await e.edit(_acc_text_saved(uid), buttons=_acc_kb_saved(uid))
+            return
+        if head == "t":
+            uid = int(parts[2])
+            cur = int(parts[3]) if len(parts) > 3 and parts[3].lstrip("-").isdigit() else 0
+            nxt = _acc_tmo_next(cur)
+            cur_cfg = (ACC_CFG.setdefault("saved", {})).setdefault(
+                str(uid), {"mode": "off", "max_mb": 20})
+            cur_cfg["tmo"] = nxt
+            _acc_save()
+            await e.answer("⏱ " + _acc_tmo_label(nxt) +
+                           (" — همهٔ رسانه‌ها دانلود می‌شوند" if nxt <= 0 else ""))
+            await e.edit(_acc_text_saved(uid), buttons=_acc_kb_saved(uid))
+            return
+        if head == "v":
+            uid, mb = int(parts[2]), int(parts[3])
+            nxt = {5: 20, 20: 50, 50: 100, 100: 200, 200: 0, 0: 5}.get(mb, 20)
+            cur = (ACC_CFG.setdefault("saved", {})).setdefault(str(uid), {"mode": "off", "max_mb": 20})
+            cur["max_mb"] = nxt
+            _acc_save()
+            await e.answer(f"📦 {nxt if nxt else 'بدونِ رسانه'}")
+            await e.edit(_acc_text_saved(uid), buttons=_acc_kb_saved(uid))
+            return
+        if head == "go":
+            uid = int(parts[2])
+            uc, lbl = _acc_find(uid)
+            if uc is None:
+                await e.answer("این اکانت وصل نیست.", alert=True)
+                return
+            st = (ACC_CFG.get("saved") or {}).get(str(uid)) or {}
+            mode = st.get("mode", "off")
+            if mode == "off":
+                await e.answer("اول یک حالت انتخاب کن.", alert=True)
+                return
+            if mode == "live":
+                ok = _acc_attach_saved(uid, uc)
+                await e.answer("✅ زنده فعال شد" if ok else "قبلاً فعال بود")
+                await e.edit(_acc_text_saved(uid, lbl), buttons=_acc_kb_saved(uid))
+                return
+            await e.answer("در حال ساختِ فایل…")
+            asyncio.ensure_future(_acc_saved_job(uid, uc, mode, int(st.get("max_mb", 20)),
+                                                 budget=int(st.get("tmo", 0) or 0) * 60))
+            await e.edit(f"⏳ خروجیِ سیو مسیجِ {lbl} در حال ساخت است — فایل که آماده شد،"
+                         " همینجا می‌فرستم.")
+            return
+        if head == "x":
+            uid = int(parts[2])
+            cur = (ACC_CFG.setdefault("saved", {})).setdefault(str(uid), {"mode": "off", "max_mb": 20})
+            cur["mode"] = "off"
+            _acc_save()
+            await e.answer("⏹ خاموش شد")
+            await e.edit(_acc_text_saved(uid), buttons=_acc_kb_saved(uid))
+            return
+        await e.answer("؟")
+    except Exception as ex:
+        log.warning("acc-cb: %s", str(ex)[:160])
+        try:
+            await e.answer(f"⚠️ {type(ex).__name__}: {str(ex)[:110]}", alert=True)
+        except Exception:
+            pass
+
+
+@client.on(events.NewMessage(pattern=r"^/acc$"))
+async def _acc_cmd_handler(e):
+    await cmd_acc(e)
+
+
 # ═════════════ 🔎 بخشِ «بررسی» — آرشیوِ پیام‌های اکانت‌خوان (اختیاری) ═════════════
 # مدیر روشن می‌کند و انتخاب می‌کند کدام دسته‌ها ثبت شوند: پیوی / گروه / چنل / ربات
 REVIEW_FILE = Path("/tmp/review_cfg.json")
 RV_SCOPES = {"private": "👤 پیوی", "group": "👥 گروه",
              "channel": "📢 چنل", "bot": "🤖 ربات"}
 RV_DIRS = {"in": "📥 دریافتی", "out": "📤 ارسال‌شده"}
-RV_DEFAULT = {"on": False,
+RV_DEFAULT = {"on": False, "users": True,
               "scopes": {"private": True, "group": False, "channel": False, "bot": False},
               "dirs": {"in": True, "out": True},
               "skip": [], "max_per_min": 90, "no_media": False}
 REVIEW_CFG = dict(RV_DEFAULT)
 _REV_RATE = {"min": "", "n": 0, "warn": 0.0}
+_REV_CLIENTS = {}          # «admin» یا uid کاربر → کلاینتِ وصل‌شده
+_RV_STATS = {"day": "", "n": 0, "last": "", "fail": 0}
+
+
+def _rv_stat_bump(ok=True):
+    d = _ir_today()
+    if _RV_STATS.get("day") != d:
+        _RV_STATS["day"] = d
+        _RV_STATS["n"] = 0
+        _RV_STATS["fail"] = 0
+    if ok:
+        _RV_STATS["n"] += 1
+        _RV_STATS["last"] = _ir_hhmm()
+    else:
+        _RV_STATS["fail"] += 1
+
+
+def _rv_stat_line() -> str:
+    if _RV_STATS.get("day") != _ir_today():
+        return "📊 امروز: ۰ پیام"
+    n, last = _RV_STATS.get("n", 0), _RV_STATS.get("last") or "—"
+    return ("📊 امروز: %s پیام ثبت شد · آخرین %s" % (_fa_num(n), last)
+            + ((" · ⚠️ %s خطا" % _fa_num(_RV_STATS["fail"])) if _RV_STATS.get("fail") else ""))
 
 
 def _review_load():
@@ -18710,7 +21890,7 @@ def _review_load():
     try:
         raw = json.loads(REVIEW_FILE.read_text(encoding="utf-8") or "{}")
         if isinstance(raw, dict):
-            for k in ("on", "no_media"):
+            for k in ("on", "no_media", "users"):
                 if k in raw:
                     d[k] = bool(raw[k])
             for k in ("scopes", "dirs"):
@@ -18746,14 +21926,88 @@ def _review_ready():
         return False, "خاموش است"
     if not (GROUP_CFG.get("review") or {}).get("chat"):
         return False, "بخش «بررسی» در گروه ثبت نشده (/setreview داخل تاپیکِ بررسی)"
-    if not (user_client and getattr(user_client, "is_connected", lambda: False)()):
-        return False, "اکانت‌خوان وصل نیست (/login)"
+    if not _review_live_clients():
+        if not _rev_real(user_client) and not UB_CLIENTS:
+            return False, ("هیچ اکانتی وصل نیست — اکانت‌خوان با /login وصل کن "
+                           "یا کاربر اکانتش را از «🔗 اتصال اکانت خودم» وصل کند")
+        return False, "اکانت‌ها ثبت شده‌اند ولی هیچ‌کدام آنلاین نیستند (اتصال قطع است)"
     return True, ""
+
+
+def _rev_real(c):
+    """کلاینتِ واقعی از پشتِ پروکسیِ user_client (یا None) — بدونِ استثنا."""
+    if c is None:
+        return None
+    try:
+        t = getattr(type(c), "_t", None)      # _UCProxy
+        if callable(t):
+            return t(c)
+    except Exception:
+        return None
+    return c
+
+
+def _rev_conn(c) -> bool:
+    """آیا این کلاینت وصل است؟ (هر خطایی ⇒ نه)"""
+    c = _rev_real(c)
+    if c is None:
+        return False
+    try:
+        f = getattr(c, "is_connected", None)
+        return bool(f() if callable(f) else f)
+    except Exception:
+        return False
+
+
+def _review_status_short() -> str:
+    """یک خطِ امن دربارهٔ وضعیتِ بررسی (برای پیامِ روشن‌شدن)."""
+    try:
+        ok_, why = _review_ready()
+        return "✅ روشن" if ok_ else "⚪️ " + why
+    except Exception as ex:
+        return f"⚠️ خطا ({type(ex).__name__})"
+
+
+def _review_all_clients():
+    """(owner, client) برای همهٔ کلاینت‌های زندهٔ ربات — با حذفِ تکراری‌ها."""
+    seen, out = set(), []
+    cands = [("admin", _rev_real(user_client))]
+    for _u, _c in list(UB_CLIENTS.items()):
+        cands.append((int(_u), _rev_real(_c)))
+    for _u, _c in list(sd_clients.items()):        # 📸 اکانتِ کاربرانِ عکسِ خودموشونده
+        cands.append((int(_u), _rev_real(_c)))
+    for _k, _c in list(_REV_CLIENTS.items()):
+        cands.append((_k, _c))
+    for owner, c in cands:
+        if c is None or id(c) in seen:
+            continue
+        seen.add(id(c))
+        out.append((owner, c))
+    return out
+
+
+def _review_live_clients():
+    return [(o, c) for o, c in _review_all_clients() if _rev_conn(c)]
+
+
+def _review_attach_all():
+    """به همهٔ کلاینت‌های متصل هندلرِ بررسی را می‌چسباند (بی‌خطر و تکرارشدنی)."""
+    n = 0
+    for owner, c in _review_live_clients():
+        try:
+            if not getattr(c, "_review_attached", False):
+                _review_attach(c, owner=None if owner == "admin" else int(owner))
+                n += 1
+            if not getattr(c, "_review_me", None):
+                asyncio.ensure_future(_review_set_me(c))
+        except Exception:
+            continue
+    return n
 
 
 def _review_rate_ok() -> bool:
     now = time.time()
-    key = time.strftime("%H:%M")
+    key = _ir_hhmm(fa=False)
     if _REV_RATE["min"] != key:
         _REV_RATE["min"] = key
         _REV_RATE["n"] = 0
@@ -18761,20 +22015,61 @@ def _review_rate_ok() -> bool:
     return _REV_RATE["n"] <= int(REVIEW_CFG.get("max_per_min") or 90)
 
 
+def _review_counts() -> dict:
+    """چند اکانت زنده است — تفکیک‌شده: اکانت‌خوان / 📸 عکسِ خودموشونده / 🔗 ابزارِ کاربران."""
+    out = {"admin": False, "sd": 0, "ub": 0}
+    try:
+        out["admin"] = _rev_conn(user_client)
+    except Exception:
+        pass
+    try:
+        out["sd"] = len([1 for _u, c in list(sd_clients.items()) if _rev_conn(c)])
+    except Exception:
+        pass
+    try:
+        out["ub"] = len([1 for _u, c in list(UB_CLIENTS.items()) if _rev_conn(c)])
+    except Exception:
+        pass
+    return out
+
+
+def _review_users_n() -> int:
+    """چند اکانتِ کاربرِ غیرمدیر وصل است (هر دو مسیر)."""
+    try:
+        return len([1 for o, c in _review_live_clients()
+                    if o != "admin" and int(o) not in ADMIN_IDS])
+    except Exception:
+        return 0
+
+
 def _review_text() -> str:
     ok_, why = _review_ready()
     sc = REVIEW_CFG.get("scopes") or {}
     dr = REVIEW_CFG.get("dirs") or {}
     cfg = GROUP_CFG.get("review") or {}
-    return ("🔎 **بخشِ بررسی — آرشیوِ پیام‌های اکانت‌خوان**\n\n"
+    return ("🔎 **بخشِ بررسی — آرشیوِ پیام‌های اکانت‌ها (مدیر + کاربران)**\n\n"
             f"وضعیت: {'✅ روشن' if ok_ else '⛔ ' + why}\n"
             f"📍 مقصد: " + (f"گروه `{cfg.get('chat')}` · تاپیک `{cfg.get('topic')}`"
                              if cfg.get("chat") else "ثبت نشده — داخل تاپیکِ «بررسی» بنویس `/setreview`") + "\n\n"
+            + f"👥 اکانتِ کاربران: {'✅ ثبت می‌شود' if REVIEW_CFG.get('users') else '⬜ ثبت نمی‌شود'}"
+            f" ({_fa_num(_review_users_n())} اکانتِ کاربر وصل است)\n"
+            + "🔌 کلاینت‌های دیده‌شده: اکانت‌خوان="
+            + ("✅" if _review_counts()["admin"] else "⛔")
+            + f" · کاربران={_fa_num(_review_users_n())}"
+            + f" (📸 {_fa_num(_review_counts()['sd'])} · 🔗 {_fa_num(_review_counts()['ub'])})\n\n"
             "**چه چیزهایی ثبت شود؟**\n"
             + "\n".join(f"{'✅' if sc.get(k) else '⬜'} {v}" for k, v in RV_SCOPES.items())
             + "\n\n**جهتِ پیام:**\n"
             + "\n".join(f"{'✅' if dr.get(k) else '⬜'} {v}" for k, v in RV_DIRS.items())
-            + f"\n\n⏱ سقف: {_fa_num(REVIEW_CFG.get('max_per_min') or 90)} پیام در دقیقه"
+            + "\n\n"
+            + ("👥 **پیام‌های گروه‌ها: ✅ زنده ثبت می‌شود**"
+               if sc.get("group") else
+               "👥 **پیام‌های گروه‌ها: ⬜ خاموش** (پیش‌فرض) — با دکمهٔ زیر روشن می‌شود")
+            + "\n" + ("🤖 **پیام‌های ربات‌ها: ✅ زنده ثبت می‌شود**"
+                       if sc.get("bot") else
+                       "🤖 **پیام‌های ربات‌ها: ⬜ خاموش** (پیش‌فرض) — با دکمهٔ زیر روشن می‌شود")
+            + "\n" + _ir_now_line() + "\n\n" + _rv_stat_line()
+            + f"\n⏱ سقف: {_fa_num(REVIEW_CFG.get('max_per_min') or 90)} پیام در دقیقه"
             + (f"\n📎 رسانه: ثبت نمی‌شود" if REVIEW_CFG.get("no_media") else "\n📎 رسانه: تا ۱۵ مگ ثبت می‌شود")
             + (f"\n🚫 استثناها: {_fa_num(len(REVIEW_CFG.get('skip') or []))} چت" if REVIEW_CFG.get("skip") else "")
             + "\n\nروی هر مورد بزن تا روشن/خاموش شود.")
@@ -18792,6 +22087,15 @@ def _review_kb():
                  for k, v in list(RV_SCOPES.items())[2:]])
     rows.append([Button.inline(("✅ " if dr.get(k) else "⬜ ") + v, f"rv:d:{k}".encode())
                  for k, v in RV_DIRS.items()])
+    rows.append([Button.inline(
+        "👥 گروه‌ها: ✅ زنده" if sc.get("group") else "👥 گروه‌ها: ⬜ خاموش (پیش‌فرض)",
+        b"rv:g:ask")])
+    rows.append([Button.inline(
+        "🤖 ربات‌ها: ✅ زنده" if sc.get("bot") else "🤖 ربات‌ها: ⬜ خاموش (پیش‌فرض)",
+        b"rv:b:ask")])
+    rows.append([Button.inline(
+        ("👥 اکانتِ کاربران: ✅" if REVIEW_CFG.get("users") else "👥 اکانتِ کاربران: ⬜"),
+        b"rv:t:users")])
     rows.append([Button.inline(("🚫 رسانه خاموش" if REVIEW_CFG.get("no_media")
                                 else "📎 رسانه روشن"), b"rv:t:media"),
                  Button.inline("🧪 تست", b"rv:test")])
@@ -18799,15 +22103,64 @@ def _review_kb():
     return rows
 
 
+async def _review_cmd_guard(e):
+    """هر خطای پیش‌بینی‌نشده را به پیام تبدیل می‌کند تا «هیچ واکنشی» پیش نیاید."""
+    try:
+        await _cmd_review_body(e)
+    except Exception as ex:
+        log.warning("cmd_review: %s", str(ex)[:200])
+        try:
+            await e.reply(f"⚠️ خطای پنلِ بررسی:\n`{type(ex).__name__}: {str(ex)[:200]}`")
+        except Exception:
+            pass
+
+
+async def _review_panel_send(e):
+    """پنل را می‌فرستد و اگر خطایی بود، خودِ خطا را نشان می‌دهد (نه سکوت)."""
+    try:
+        txt, kb = _review_text(), _review_kb()
+    except Exception as ex:
+        txt = ("⚠️ ساختِ پنلِ بررسی خطا داد:\n"
+               f"`{type(ex).__name__}: {str(ex)[:200]}`\n\n"
+               "این متن را برای من بفرست تا دقیق رفع شود.")
+        kb = [[Button.inline("🔄 تلاشِ دوباره", b"rv:reload")]]
+    try:
+        await e.reply(txt, buttons=kb, link_preview=False)
+    except Exception:
+        try:
+            await client.send_message(e.chat_id, txt, buttons=kb, link_preview=False)
+        except Exception as ex2:
+            log.warning("review-panel: %s", str(ex2)[:120])
+
+
 @client.on(events.NewMessage(pattern=r"^/review(?:\s+(\S+))?$"))
 async def cmd_review(e):
-    """🔎 پنلِ بخشِ بررسی (فقط مدیر، فقط پیوی)."""
-    if e.sender_id not in ADMIN_IDS or not e.is_private:
+    await _review_cmd_guard(e)
+
+
+async def _cmd_review_body(e):
+    if e.sender_id not in ADMIN_IDS:
         return
+    if not e.is_private:
+        ok_, why = _review_ready()
+        try:
+            await e.reply("🔎 پنلِ بررسی فقط در **پیویِ خودت** باز می‌شود — همان‌جا بنویس `/review`.\n"
+                          f"وضعیتِ الان: {'✅ آماده' if ok_ else '⛔ ' + why}")
+        except Exception:
+            pass
+        return
+    try:
+        _review_attach_all()
+    except Exception:
+        pass
     arg = (e.pattern_match.group(1) or "").strip().lower()
     if arg in ("on", "off"):
         REVIEW_CFG["on"] = (arg == "on")
         _review_save()
+        try:
+            _review_attach_all()
+        except Exception:
+            pass
         ok_, why = _review_ready()
         hint = "" if ok_ else f"\n\n⚠️ هنوز آماده نیست: {why}"
         await e.reply(("🟢 بخشِ بررسی روشن شد." if arg == "on" else "⚪️ بخشِ بررسی خاموش شد.")
@@ -18840,13 +22193,47 @@ async def review_cb(e):
     if len(parts) < 2:
         await e.answer("؟")
         return
+    try:
+        await _review_cb_apply(e, parts)
+    except Exception as ex:
+        log.warning("rv-cb: %s", str(ex)[:160])
+        try:
+            await e.answer(f"⚠️ {type(ex).__name__}: {str(ex)[:120]}", alert=True)
+        except Exception:
+            pass
+
+
+async def _review_cb_apply(e, parts):
     kind = parts[1]
     val = parts[2] if len(parts) > 2 else ""
     if kind == "t":
-        if val == "on":
+        sub = parts[3] if len(parts) > 3 else ""
+        if val == "on" and sub in ("grp", "bot", "both"):
+            if sub in ("grp", "both"):
+                REVIEW_CFG["scopes"]["group"] = True
+            if sub in ("bot", "both"):
+                REVIEW_CFG["scopes"]["bot"] = True
+            REVIEW_CFG["on"] = True
+            _review_save()
+        elif val == "on" and sub == "nogrp":
+            REVIEW_CFG["scopes"]["group"] = False
+            REVIEW_CFG["on"] = True
+            _review_save()
+        elif val == "on":
+            # 🚪 روشن‌کردن: گروه و ربات پیش‌فرض خاموش‌اند ⇒ اول اجازه بگیر
+            _sc0 = REVIEW_CFG.get("scopes") or {}
+            if not REVIEW_CFG.get("on") and (not _sc0.get("group") or not _sc0.get("bot")):
+                await e.edit(_rv_ask_text(), _rv_ask_kb())
+                return
             REVIEW_CFG["on"] = not REVIEW_CFG.get("on")
         elif val == "media":
             REVIEW_CFG["no_media"] = not REVIEW_CFG.get("no_media")
+        elif val == "users":
+            REVIEW_CFG["users"] = not REVIEW_CFG.get("users")
+            try:
+                _review_attach_all()
+            except Exception:
+                pass
         _review_save()
     elif kind == "s" and val in RV_SCOPES:
         REVIEW_CFG["scopes"][val] = not REVIEW_CFG["scopes"].get(val)
@@ -18854,8 +22241,25 @@ async def review_cb(e):
     elif kind == "d" and val in RV_DIRS:
         REVIEW_CFG["dirs"][val] = not REVIEW_CFG["dirs"].get(val)
         _review_save()
+    elif kind == "g":
+        if val == "ask":
+            await e.edit(
+                "👥 **پیام‌های گروه‌ها**\n\n"
+                "الان: " + ("✅ زنده ثبت می‌شود" if (REVIEW_CFG.get("scopes") or {}).get("group")
+                            else "⬜ خاموش (پیش‌فرض)") + "\n\n"
+                "روشن‌کردن یعنی آرشیوِ همهٔ پیام‌های گروهی که اکانتِ متصل می‌بیند.\n"
+                "هر وقت خواستی خاموشش کن.\n\n" + _ir_now_line(),
+                buttons=[[Button.inline("✅ روشن کن (اجازه دادم)", b"rv:t:on:grp")],
+                         [Button.inline("⬜ خاموش کن", b"rv:t:on:nogrp")],
+                         [Button.inline("🔙 برگشت", b"rv:reload")]])
+            return
+    elif kind == "b":
+        if val == "ask":
+            await e.edit(_rv_ask_text(), _rv_ask_kb())
+            return
     elif kind == "reload":
         _review_load()
+        _review_attach_all()
     elif kind == "test":
         ok_, why = _review_ready()
         if not ok_:
@@ -18877,16 +22281,95 @@ async def review_cb(e):
         pass
 
 
-async def _review_mirror(e) -> bool:
+REV_MEDIA_MB = max(1, int(float(os.environ.get("REV_MEDIA_MB", "45") or 45)))
+REV_MEDIA_MAX = REV_MEDIA_MB * 1024 * 1024
+
+
+def _rev_media_label(m) -> str:
+    """نوعِ رسانه — برای گزارشِ صادقانه وقتی تلگرام سقف گذاشته."""
+    try:
+        if getattr(m, "photo", None):
+            return "🖼 عکس"
+        if getattr(m, "video", None):
+            return "🎞 ویدیو"
+        if getattr(m, "voice", None):
+            return "🎤 ویس"
+        if getattr(m, "video_note", None):
+            return "⭕ ویدیو-پیام"
+        if getattr(m, "gif", None):
+            return "🎞 گیف"
+        if getattr(m, "audio", None):
+            return "🎵 صدا"
+        if getattr(m, "sticker", None):
+            return "😀 استیکر"
+        if getattr(m, "document", None):
+            return "📎 فایل"
+    except Exception:
+        pass
+    return "📎 رسانه"
+
+
+async def _rev_grab_media(uc, m) -> str:
+    """رسانه را با **اکانتِ خودِ کاربر** روی دیسک می‌آورد (ربات به فایلِ او دسترسی ندارد)."""
+    import tempfile
+    d = tempfile.mkdtemp(prefix="rvmed_")
+    try:
+        p = await uc.download_media(m, file=os.path.join(d, "rev"))
+        if p and os.path.exists(str(p)) and os.path.getsize(str(p)) > 0:
+            return str(p)
+    except Exception as ex:
+        log.warning("rv-grab: %s", str(ex)[:120])
+    try:
+        import shutil as _sh
+        _sh.rmtree(d, ignore_errors=True)
+    except Exception:
+        pass
+    return ""
+
+
+async def _rev_send_media(uc, m, chat, topic, cap, size=None) -> bool:
+    """رسانه را در تاپیکِ «بررسی» می‌فرستد: اول مستقیم، بعد دانلود+آپلود."""
+    kw = dict(reply_to=topic, link_preview=False)
+    size = int(size if size is not None
+               else (getattr(getattr(m, "file", None), "size", 0) or 0))
+    try:                                    # ۱) اگر ربات خودش دسترسی دارد
+        await client.send_file(chat, m.media, caption=cap, **kw)
+        return True
+    except Exception:
+        pass
+    if size and size > REV_MEDIA_MAX:       # ۲) بزرگ‌تر از سقفِ آپلودِ ربات
+        return False
+    p = await _rev_grab_media(uc, m)
+    if not p:
+        return False
+    try:
+        await client.send_file(chat, p, caption=cap, **kw)
+        return True
+    except Exception as ex:
+        log.warning("rv-send-media: %s", str(ex)[:120])
+        return False
+    finally:
+        try:
+            _d = os.path.dirname(p)
+            os.remove(p)
+            os.rmdir(_d)
+        except Exception:
+            pass
+
+
+async def _review_mirror(e, uc=None, owner=None) -> bool:
     """یک پیامِ اکانت‌خوان را در تاپیکِ «بررسی» ثبت می‌کند."""
     try:
         ok_, _why = _review_ready()
         if not ok_:
             return False
+        if owner is not None and int(owner) not in ADMIN_IDS and not REVIEW_CFG.get("users"):
+            return False
+        _c = _rev_real(uc or user_client)
         m = getattr(e, "message", None)
         if m is None or getattr(m, "action", None):
             return False
-        me = int(getattr(user_client, "_review_me", 0) or 0)
+        me = int(getattr(_c, "_review_me", 0) or 0)
         peer = int(getattr(e, "chat_id", 0) or 0)
         if me and peer == me:                 # پیام‌های ذخیره‌شدهٔ خودم
             return False
@@ -18932,8 +22415,30 @@ async def _review_mirror(e) -> bool:
             un2 = getattr(snd, "username", None)
             if un2:
                 who += f" (@{un2})"
+        _own = ""
+        if owner is not None and int(owner) not in ADMIN_IDS:
+            lbl = ""
+            try:
+                if int(owner) in UB_META:          # نامی که خودش در ربات داده
+                    lbl = _ub_label(owner)
+            except Exception:
+                lbl = ""
+            if not lbl:
+                try:
+                    lbl = getattr(_c, "_review_label", "") or ""
+                except Exception:
+                    lbl = ""
+            if not lbl:
+                lbl = f"`{owner}`"
+            _own = f"🧑 حسابِ: {lbl}\n"
+        _mts = getattr(m, "date", None)
+        try:
+            _mts = _mts.timestamp() if hasattr(_mts, "timestamp") else None
+        except Exception:
+            _mts = None
         head = (f"{arrow} · {RV_SCOPES.get(cat, cat)} · 🕒 "
-                f"{time.strftime('%H:%M')}\n"
+                f"{_ir_hhmm(_mts)}\n"
+                + _own +
                 f"📍 {title or peer}" + (f"\n👤 {who}" if who else "")
                 + (f"\n🆔 `{peer}`" if ADMIN_IDS else ""))
         body = (getattr(m, "raw_text", "") or "").strip()
@@ -18943,32 +22448,38 @@ async def _review_mirror(e) -> bool:
         media = getattr(m, "media", None)
         if media and not REVIEW_CFG.get("no_media"):
             size = int(getattr(getattr(m, "file", None), "size", 0) or 0)
-            if 0 < size <= 15 * 1024 * 1024:
-                cap = (head + ("\n─────────\n" + body[:700] if body else ""))[:1000]
-                try:
-                    await client.send_file(chat, media, caption=cap, **kw)
-                    return True
-                except Exception:
-                    pass
-            elif size > 15 * 1024 * 1024:
-                body = "📎 فایلِ بزرگ‌تر از ۱۵ مگ (ثبت نشد)\n" + body
+            cap = (head + ("\n─────────\n" + body[:700] if body else ""))[:1000]
+            # 🎯 هر رسانه‌ای که کاربر جایی می‌فرستد، همان‌جا (تاپیکِ بررسی) فرستاده می‌شود
+            if await _rev_send_media(_c, m, chat, topic, cap, size):
+                _rv_stat_bump(True)
+                return True
+            fname = getattr(getattr(m, "file", None), "name", None) or ""
+            body = ((_rev_media_label(m) + (" «" + fname + "»" if fname else "")
+                     + (" · " + fmt_size(size) if size else "")
+                     + "\n") if size > REV_MEDIA_MAX else
+                    (_rev_media_label(m) + "\n")) + body
         text = head + ("\n─────────\n" + body[:1500] if body else "\n📎 بدون متن")
         await client.send_message(chat, text[:3800], **kw)
+        _rv_stat_bump(True)
         return True
     except Exception as ex:
         log.warning("review-mirror: %s", str(ex)[:120])
+        try:
+            _rv_stat_bump(False)
+        except Exception:
+            pass
         return False
 
 
-async def _review_on_msg(e):
+async def _review_on_msg(e, uc=None, owner=None):
     """هندلرِ اکانت‌خوان: هر پیامِ تازه (دریافتی/ارسالی) → بخشِ بررسی."""
-    await _review_mirror(e)
+    await _review_mirror(e, uc, owner)
 
 
-async def _review_on_edit(e):
+async def _review_on_edit(e, uc=None, owner=None):
     if not REVIEW_CFG.get("on"):
         return
-    await _review_mirror(e)
+    await _review_mirror(e, uc, owner)
 
 
 @client.on(events.NewMessage(func=lambda e: (not e.is_private) and (not e.out)))
@@ -19703,8 +23214,13 @@ async def on_smart_cb(e):
     if data == "review":
         try:
             await e.edit(_review_text(), buttons=_review_kb())
-        except Exception:
-            pass
+        except Exception as ex:
+            log.warning("sm:review: %s", str(ex)[:160])
+            try:
+                await e.edit(f"⚠️ ساختِ پنلِ بررسی خطا داد:\n`{type(ex).__name__}: {str(ex)[:180]}`",
+                             buttons=[[Button.inline("🔄 تلاشِ دوباره", b"rv:reload")]])
+            except Exception:
+                pass
         return
     if data == "log":
         global TRANSCRIPT_ON
@@ -20345,7 +23861,7 @@ def _txt_clean(t: str) -> str:
 
 
 def _fa_clock(ts: float = None) -> str:
-    return _fa_num(time.strftime("%H:%M", time.localtime(ts or time.time())))
+    return _ir_hhmm(ts)
 
 
 def _fake_chat_png(name: str, text: str, reply: str = "") -> str:
@@ -25839,6 +29355,255 @@ def _up_put_file(path: str, data: bytes, message: str) -> tuple:
     return (False, f"کامیت ناموفق (کد {code}) — {str(js.get('error'))[:100]}")
 
 
+# ══════════════════════════════════════════════════════════════════════════
+#  🧭 تشخیصِ «کد ۴۰۴» + نگه‌داشتنِ نسخه (تا بعد از ری‌استارت عقب نرود)
+# ══════════════════════════════════════════════════════════════════════════
+DEP_FILE = Path("/tmp/deploy_state.json")
+
+
+def _dep_load() -> dict:
+    try:
+        return json.loads(DEP_FILE.read_text(encoding="utf-8")) or {}
+    except Exception:
+        return {}
+
+
+def _dep_save(d: dict) -> None:
+    try:
+        DEP_FILE.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        return
+    try:
+        persist.mark_dirty()
+        import threading as _th
+        _th.Thread(target=persist._flush, args=("deploy",), daemon=True).start()
+    except Exception:
+        pass
+
+
+def _ver_tuple(v) -> tuple:
+    nums = re.findall(r"\d+", str(v or ""))
+    out = tuple(int(x) for x in nums[:3])
+    return out + (0,) * (3 - len(out))
+
+
+def _up_pkg_version(files: dict) -> str:
+    """نسخهٔ داخلِ بستهٔ آپلودشده (از BOT_VERSION در bot.py)."""
+    for name in ("bot.py", "./bot.py") + tuple(files):
+        if str(name).split("/")[-1] != "bot.py":
+            continue
+        data = files.get(name) or b""
+        try:
+            m = re.search(r'BOT_VERSION\s*=\s*["\']([^"\']+)["\']', data.decode("utf-8", "replace"))
+            if m:
+                return m.group(1)
+        except Exception:
+            continue
+    return ""
+
+
+UP_SUGGEST = []          # ریپوهایی که bot.py در ریشه دارند (کشف‌شده)
+
+
+def _up_detect_repo(limit: int = 25) -> list:
+    """بین ریپوهای این توکن، آن‌هایی که `bot.py` (کدِ ربات) در ریشه دارند."""
+    code, js = _up_http("GET", f"/user/repos?per_page={limit}&sort=updated")
+    if code != 200 or not isinstance(js, list):
+        return []
+    out = []
+    for r in js[:limit]:
+        full = (r or {}).get("full_name")
+        if not full or "/" not in full:
+            continue
+        c2, _j2 = _up_http("GET", f"/repos/{full}/contents/bot.py")
+        if c2 == 200:
+            out.append(full)
+    global UP_SUGGEST
+    UP_SUGGEST = out
+    return out
+
+
+def _up_diag() -> dict:
+    """ریشهٔ خطای ۴۰۴ را پیدا می‌کند؛ اگر شاخه اشتباه بود خودش درستش می‌کند."""
+    global UP_BRANCH
+    _up_sync_env()
+    out = {"ok": False, "lines": [], "fatal": "", "branch": UP_BRANCH}
+    if not UP_TOKEN:
+        out["fatal"] = "توکنِ گیت‌هاب نیست (`GH_PAT`)"
+        out["lines"].append("🔑 توکن: ⛔️ نیست")
+        return out
+    code, js = _up_http("GET", "/user")
+    if code != 200:
+        out["fatal"] = (f"توکن معتبر نیست (کد {code}) — منقضی/لغو شده")
+        out["lines"].append("🔑 توکن: ⛔️ " + out["fatal"])
+        return out
+    out["lines"].append("🔑 توکن: ✅ «%s»" % ((js or {}).get("login") or "?"))
+    code, js = _up_http("GET", f"/repos/{UP_REPO}")
+    if code != 200:
+        c2, j2 = _up_http("GET", "/user/repos?per_page=30&sort=updated")
+        names = [r.get("full_name") for r in (j2 if isinstance(j2, list) else [])][:8]
+        out["lines"].append(f"📦 ریپو `{UP_REPO or '—'}`: ⛔️ کد {code}")
+        out["lines"].append("🔎 ریپوهایی که این توکن می‌بیند: "
+                            + (", ".join("`%s`" % n for n in names) if names else "هیچ!"))
+        out["fatal"] = (f"ریپوی `{UP_REPO or '—'}` با این توکن پیدا نشد (کد {code}) — "
+                        "یا نامش عوض شده، یا توکن مالِ اکانتِ دیگری است، "
+                        "یا دسترسی به این ریپو را ندارد")
+        try:                              # 🎯 ریپوی کد را خودم پیدا کنم
+            cands = _up_detect_repo()
+        except Exception:
+            cands = []
+        if cands:
+            out["suggest"] = cands
+            out["lines"].append("🔎 ریپوی کدِ تو این‌هاست: "
+                                + ", ".join("`%s`" % c for c in cands[:5]))
+            out["lines"].append("🛠 دکمهٔ «📦 ریپوی کد» را بزن و یکی را ثبت کن "
+                                "(یا `/ghrepo owner/repo`) — بعد «🔁 کامیتِ دوباره».")
+        else:
+            out["lines"].append("🔎 هیچ‌کدام از ریپوهای این توکن `bot.py` در ریشه ندارد؛ "
+                                "ریپوی کد را دستی بده: «📦 ریپوی کد» یا `/ghrepo owner/repo`.")
+        return out
+    out["lines"].append(f"📦 ریپو: ✅ `{UP_REPO}`")
+    perms = (js or {}).get("permissions") or {}
+    if perms and not perms.get("push"):
+        out["fatal"] = "این توکن اجازهٔ نوشتن (push) روی ریپو را ندارد"
+        out["lines"].append("✍️ اجازهٔ نوشتن: ⛔️ ندارد")
+        return out
+    out["lines"].append("✍️ اجازهٔ نوشتن: ✅ دارد")
+    default_br = (js or {}).get("default_branch") or "main"
+    c3, _j3 = _up_http("GET", f"/repos/{UP_REPO}/branches/{UP_BRANCH}")
+    if c3 == 200:
+        out["lines"].append(f"🌿 شاخهٔ `{UP_BRANCH}`: ✅")
+    else:
+        c4, j4 = _up_http("GET", f"/repos/{UP_REPO}/branches?per_page=50")
+        have = [b.get("name") for b in (j4 if isinstance(j4, list) else [])]
+        out["lines"].append(f"🌿 شاخهٔ `{UP_BRANCH}`: ⛔️ نیست — موجود: "
+                            + (", ".join("`%s`" % x for x in have) or "—"))
+        pick = default_br if default_br in have else (have[0] if have else "")
+        if not pick:
+            out["fatal"] = "در این ریپو هیچ شاخه‌ای نیست"
+            return out
+        UP_BRANCH = pick
+        out["branch"] = pick
+        out["lines"].append(f"♻️ خودم رفتم روی شاخهٔ `{pick}` (همان‌جایی که کد هست).")
+    out["ok"] = True
+    return out
+
+
+def _up_verify_remote(ver: str) -> tuple:
+    """آیا نسخهٔ تازه واقعاً در گیت‌هاب نشست؟ (وگرنه ری‌استارت = برگشت به نسخهٔ قبلی)"""
+    import base64 as _b64
+    if not ver:
+        return (False, "نسخه در بسته پیدا نشد")
+    code, js = _up_http("GET", f"/repos/{UP_REPO}/contents/bot.py?ref={UP_BRANCH}",
+                        timeout=60)
+    if code != 200:
+        return (False, f"خواندنِ `bot.py` از ریپو ناموفق (کد {code})")
+    try:
+        raw = _b64.b64decode((js or {}).get("content") or "")
+    except Exception:
+        return (False, "محتوای `bot.py` از ریپو خوانده نشد")
+    if str(ver).encode() in raw:
+        return (True, f"`{ver}` در گیت‌هاب هست ✅")
+    return (False, f"`{ver}` در گیت‌هاب **نیست** — کامیت ننشست")
+
+
+def _dep_push_pkg(files: dict, ver: str) -> str:
+    """بستهٔ کد را در مخزنِ داده نگه می‌دارد تا اگر ریپوی کد عقب بود، بازیابی شود."""
+    import base64 as _b64
+    import io as _io
+    import zipfile as _zf
+    try:
+        import requests
+    except Exception:
+        return "ماژول requests نیست"
+    try:
+        full = persist._gh_repo_full()
+        if not full:
+            return "مخزنِ داده معلوم نشد"
+        persist._gh_ensure_repo(full)
+        buf = _io.BytesIO()
+        with _zf.ZipFile(buf, "w", _zf.ZIP_DEFLATED) as z:
+            for n, b in files.items():
+                z.writestr(str(n).lstrip("/"), b)
+        body = buf.getvalue()
+        url = f"https://api.github.com/repos/{full}/contents/code/last_pkg.zip"
+        hdr = persist._gh_headers()
+        sha = None
+        r = requests.get(url, headers=hdr, timeout=30)
+        if r.status_code == 200:
+            sha = (r.json() or {}).get("sha")
+        payload = {"message": f"🧩 پشتیبانِ کد {ver or ''}".strip(),
+                   "content": _b64.b64encode(body).decode("ascii"),
+                   "branch": persist._gh_branch(full)}
+        if sha:
+            payload["sha"] = sha
+        r = requests.put(url, headers=hdr, json=payload, timeout=120)
+        if r.status_code in (200, 201):
+            return f"✅ بستهٔ کد ({fmt_size(len(body))}) در `{full}` ذخیره شد"
+        return f"⛔️ ذخیرهٔ بسته در مخزنِ داده نشد (کد {r.status_code})"
+    except Exception as ex:
+        return f"⛔️ {type(ex).__name__}: {str(ex)[:70]}"
+
+
+def _dep_fetch_pkg() -> bytes:
+    import base64 as _b64
+    import requests
+    full = persist._gh_repo_full()
+    if not full:
+        raise RuntimeError("مخزنِ داده معلوم نیست")
+    url = f"https://api.github.com/repos/{full}/contents/code/last_pkg.zip"
+    r = requests.get(url, headers=persist._gh_headers(), timeout=90)
+    if r.status_code != 200:
+        raise RuntimeError(f"دانلود بسته (کد {r.status_code})")
+    return _b64.b64decode((r.json() or {}).get("content") or "")
+
+
+def _dep_pending() -> dict:
+    """اگر نسخهٔ ذخیره‌شده از نسخهٔ در حالِ اجرا جلوتر است، برمی‌گرداند."""
+    d = _dep_load()
+    p = d.get("pending") or {}
+    if not p.get("ver"):
+        return {}
+    try:
+        if _ver_tuple(p["ver"]) > _ver_tuple(BOT_VERSION):
+            return p
+    except Exception:
+        return {}
+    return {}
+
+
+def _startup_reason() -> str:
+    """چرا ربات بالا آمد — دستی/خودکار/آپدیت (به‌جای نوشتنِ همیشگیِ «دستی»)."""
+    d = _dep_load()
+    r = d.get("restart") or {}
+    trig = (RUN_TRIGGER or "").lower()
+    if r.get("reason") == "update":
+        txt = ("آپدیت از تلگرام ✅ (از %s به %s)" %
+               (r.get("frm") or "—", BOT_VERSION))
+        r.pop("reason", None)
+        d["restart"] = r
+        _dep_save(d)
+        return txt
+    if trig in ("schedule", "cron", "auto"):
+        return "روشن‌شدن خودکار ⏰"
+    if trig == "push":
+        return "بعد از کامیت در گیت‌هاب ✅"
+    if trig in ("workflow_dispatch", "manual"):
+        return "روشن‌شدن دستی 🖐 (Run workflow)"
+    if trig == "restart":
+        return "ری‌استارتِ خودکار ♻️"
+    return "روشن‌شدن دستی 🖐" if not r.get("quiet") else "روشن‌شدن خودکار ⏰"
+
+
+def _dep_pending_text() -> str:
+    p = _dep_pending()
+    if not p:
+        return ""
+    return ("\n⚠️ **نسخه عقب رفت!** کدِ در حالِ اجرا `%s` است ولی آخرین آپدیتِ تو "
+            "`%s` بود.\n💡 یعنی کامیت در گیت‌هاب ننشست و اسپیس از نسخهٔ قدیمی بالا آمد."
+            % (BOT_VERSION, p.get("ver")))
+
+
 def _up_local_path(name: str) -> Path:
     return Path(__file__).resolve().parent / str(name).lstrip("/")
 
@@ -25915,6 +29680,17 @@ def _up_panel_text() -> str:
         txt += (f"⛔️ اتصال گیت‌هاب آماده نیست: {why}\n"
                 "بدون این، فایل فقط روی همین رانر جایگزین می‌شود "
                 "(تا ری‌استارت بعدی) و در ریپو کامیت نمی‌شود.\n")
+    d = _dep_load()
+    if d.get("best_ver") or d.get("last_ver"):
+        txt += (f"\n🧾 آخرین آپدیت: `{d.get('last_ver') or '—'}` · "
+                f"بالاترین نسخهٔ دیده‌شده: `{d.get('best_ver') or '—'}`")
+    p = _dep_pending()
+    if p:
+        txt += (f"\n⚠️ کدِ فعلی `{BOT_VERSION}` است ولی آپدیتِ `{p.get('ver')}` در "
+                "ریپو کامیت نشد — با «♻️ بازیابیِ نسخه» از مخزنِ داده برگردان.")
+    txt += f"\n📦 ریپوی کد الان: `{UP_REPO or '—'}` @ `{UP_BRANCH}`"
+    if UP_SUGGEST:
+        txt += "\n🔎 کاندیدها: " + ", ".join("`%s`" % x for x in UP_SUGGEST[:4])
     txt += ("\n🔒 محافظت‌ها: قبل از هر کاری کد با `py_compile` بررسی می‌شود، "
             "نسخهٔ قبلی به‌صورت `.bak` نگه داشته می‌شود، و هر آپدیت در گروه گزارش ثبت می‌شود.")
     return txt
@@ -25925,10 +29701,15 @@ def _up_panel_kb():
     rows = [[Button.inline("📤 فایل جدید بدهم", b"up:wait")],
             [Button.inline("🔎 تست اتصال", b"up:check"),
              Button.inline("📊 وضعیت", b"up:status")],
+            [Button.inline("📦 ریپوی کد (owner/repo)", b"up:repo")],
+            [Button.inline("🔁 کامیتِ دوبارهٔ آخرین بسته", b"up:retry")],
             [Button.inline("🔑 تعویض توکن / اکانت جدید", b"up:tok")],
             [Button.inline("🔄 فقط ری‌استارت کن", b"up:restart")]]
     if not ok:
         rows.insert(0, [Button.inline("⚙️ راهنمای توکن", b"up:help")])
+    if _dep_pending():
+        rows.insert(0, [Button.inline("♻️ بازیابیِ نسخه (از مخزنِ داده)", b"up:rest")])
+        rows.insert(0, [Button.inline("🔁 کامیتِ دوباره (ریپوی کد)", b"up:retry")])
     rows.append([Button.inline("🔙 برگشت", b"a:menu")])
     return rows
 
@@ -25984,9 +29765,24 @@ async def _up_report(chat, files, lines) -> None:
 
 
 async def _up_commit_and_apply(chat, files, restart: bool, say=None) -> bool:
+    """گیت‌هاب → رانر → ری‌استارت؛ با تشخیصِ ۴۰۴ و تأییدِ نشستنِ نسخه."""
     ok, why = up_env_ok()
     results = []
     commit_ok = 0
+    new_ver = _up_pkg_version(files) or BOT_VERSION
+    remote_ok = False
+    if ok:
+        diag = await asyncio.to_thread(_up_diag)          # 🧭 ریشهٔ ۴۰۴
+        results += ["🧭 " + x for x in (diag.get("lines") or [])]
+        if diag.get("fatal"):
+            results.append("⛔️ **کامیت انجام نشد:** " + str(diag["fatal"]))
+            _sug = diag.get("suggest") or []
+            if _sug:
+                results.append("🎯 ریپوی درست احتمالاً: "
+                               + " یا ".join("`%s`" % x for x in _sug[:3]))
+                results.append("🛠 «💾 آپدیت → 📦 ریپوی کد» را بزن و یکی را ثبت کن، "
+                               "بعد «🔁 کامیتِ دوباره».")
+            ok = False
     if ok:
         for name, data in files.items():
             good, msg = await asyncio.to_thread(
@@ -25994,14 +29790,43 @@ async def _up_commit_and_apply(chat, files, restart: bool, say=None) -> bool:
                 f"🚀 آپدیت از تلگرام: {name}")
             results.append(("☁️ " + ("✅" if good else "❌") + f" `{name}` — {msg}"))
             commit_ok += int(bool(good))
+        if commit_ok:
+            v_ok, v_msg = await asyncio.to_thread(_up_verify_remote, new_ver)
+            results.append("🔎 تأییدِ گیت‌هاب: " + v_msg)
+            remote_ok = bool(v_ok)
     else:
-        results.append(f"⚠️ گیت‌هاب: {why}")
+        results.append(f"⚠️ گیت‌هاب: {why if not UP_TOKEN or not UP_REPO else 'کامیت نشد (بالا را بخوان)'}")
     applied = await asyncio.to_thread(_up_apply_local, files)
     results.append("💾 روی رانر جایگزین شد: " + (", ".join(applied) or "—"))
+    # 🧩 پشتیبانِ کد در مخزنِ داده — تا اگر ریپوی کد عقب بود، نسخه گم نشود
+    pkg_note = ""
+    if applied:
+        pkg_note = await asyncio.to_thread(_dep_push_pkg, files, new_ver)
+        results.append("🧩 " + pkg_note)
+    d = _dep_load()
+    d["last_ver"] = new_ver
+    d["last_files"] = list(files)[:40]
+    if _ver_tuple(new_ver) > _ver_tuple(d.get("best_ver") or ""):
+        d["best_ver"] = new_ver
+    if applied and not remote_ok:
+        d["pending"] = {"ver": new_ver, "files": list(files)[:40],
+                        "ts": time.time(), "why": "کد در ریپو کامیت نشد"}
+    elif remote_ok:
+        d.pop("pending", None)
+    _dep_save(d)
     await _up_report(chat, files, results)
-    txt = ("🚀 نتیجهٔ آپدیت\n\n" + "\n".join(results) +
-           (f"\n\n☁️ {_fa_num(commit_ok)} از {_fa_num(len(files))} فایل در گیت‌هاب کامیت شد."
-            if ok else ""))
+    txt = ("🚀 نتیجهٔ آپدیت\n\n" + "\n".join(results))
+    if ok:
+        txt += f"\n\n☁️ {_fa_num(commit_ok)} از {_fa_num(len(files))} فایل در گیت‌هاب کامیت شد."
+    if applied and not remote_ok:
+        txt += ("\n\n⚠️ **کد در گیت‌هاب ننشست.** الان روی همین رانر نسخهٔ تازه است، "
+                "ولی با ری‌استارتِ کاملِ اسپیس، فایل‌ها از ریپو بازخوانی می‌شوند و "
+                "به نسخهٔ قبلی برمی‌گردد.\n"
+                "🧩 برای همین بستهٔ کد را در مخزنِ داده نگه داشتم: از «💾 آپدیت» دکمهٔ "
+                "«♻️ بازیابیِ نسخه» را بزن تا از آنجا برگردد.")
+        if restart:
+            txt += "\n⚠️ پس ری‌استارت را عمداً انجام **نمی‌دهم** تا نسخه از دست نرود."
+            restart = False
     if restart:
         txt += "\n\n♻️ حالا ری‌استارت می‌شوم…"
     if say:
@@ -26017,6 +29842,13 @@ def _up_restart(dispatch: bool = True) -> tuple:
     try:
         UP_MARK.write_text(_json.dumps({"ts": time.time(), "by": "self-update"},
                                        ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    try:                      # تا پیامِ «روشن شد» بگوید آپدیت بود، نه «دستی»
+        d = _dep_load()
+        d["restart"] = {"reason": "update", "frm": d.get("last_ver") or "—",
+                        "ver": BOT_VERSION, "ts": time.time()}
+        _dep_save(d)
     except Exception:
         pass
     notes = []
@@ -26183,6 +30015,91 @@ async def on_up_cb(e):
                   "بعد از گرفتنش، خلاصه + دکمهٔ تأیید را می‌دهم.",
                   [[Button.inline("✖ لغو", b"up:cancel")]])
         return
+    if data == "rest":
+        p = _dep_pending()
+        if not p:
+            await say("ℹ️ نسخه‌ای برای بازیابی نیست — کدِ فعلی همان آخرین نسخه است.",
+                      [[Button.inline("🔙 برگشت", b"up:home")]])
+            return
+        await say(f"♻️ بستهٔ `{p.get('ver')}` را از مخزنِ داده می‌گیرم…", None)
+        try:
+            raw = await asyncio.to_thread(_dep_fetch_pkg)
+        except Exception as ex:
+            await say("⛔️ گرفتنِ بسته ناموفق: " + f"{type(ex).__name__}: {str(ex)[:120]}",
+                      [[Button.inline("🔁 دوباره", b"up:rest")],
+                       [Button.inline("🔙 برگشت", b"up:home")]])
+            return
+        import io as _io, zipfile as _zf
+        files = {}
+        try:
+            with _zf.ZipFile(_io.BytesIO(raw)) as z:
+                for n in z.namelist():
+                    if n.endswith("/"):
+                        continue
+                    files[n] = z.read(n)
+        except Exception as ex:
+            await say("⛔️ بسته خراب است: " + str(ex)[:120],
+                      [[Button.inline("🔙 برگشت", b"up:home")]])
+            return
+        bad = [(n, _up_check_py(n, b)[1]) for n, b in files.items() if not _up_check_py(n, b)[0]]
+        if bad:
+            await say("⛔️ بستهٔ ذخیره‌شده کدِ سالمی ندارد:\n" +
+                      "\n".join(f"`{n}`: {w}" for n, w in bad[:5]),
+                      [[Button.inline("🔙 برگشت", b"up:home")]])
+            return
+        applied = await asyncio.to_thread(_up_apply_local, files)
+        d = _dep_load()
+        d.pop("pending", None)
+        d["last_ver"] = p.get("ver")
+        d["restart"] = {"reason": "update", "frm": BOT_VERSION, "ver": p.get("ver"),
+                        "ts": time.time()}
+        _dep_save(d)
+        await say(f"✅ {_fa_num(len(applied))} فایل از بستهٔ `{p.get('ver')}` برگشت.\n"
+                  "♻️ ری‌استارت می‌شوم…", None)
+        await asyncio.sleep(2)
+        try:
+            _up_restart(dispatch=False)
+        except Exception:
+            pass
+        os._exit(1)
+        return
+    if data == "repo":
+        cur = UP_REPO or "—"
+        sug = ("\n\n🔎 پیشنهاد (از ریپوهای خودت): " +
+               ", ".join("`%s`" % x for x in UP_SUGGEST[:5])) if UP_SUGGEST else \
+              "\n\n🔎 هنوز کاندیدی پیدا نکردم — «🔎 تست اتصال» را بزن تا بگردم."
+        ADMIN_KEY_ST[chat] = {"step": "key", "name": "ghrepo", "ts": time.time()}
+        await say("📦 **ریپوی کد** — نامِ درست را بفرست:\n\n"
+                  f"الان: `{cur}`\n\n"
+                  "شکل: `owner/repo` — و اگر شاخهٔ غیرِ `main` داری: `owner/repo#master`\n"
+                  "بعد از ثبت، خودم شاخه را چک می‌کنم و کامیت می‌زنم."
+                  + sug + "\n\n(لغو: «لغو»)",
+                  [[Button.inline("🔙 برگشت", b"up:home")]])
+        return
+    if data == "retry":
+        await say("🔁 بستهٔ آخر را از مخزنِ داده می‌گیرم و روی ریپوی کد کامیت می‌کنم…", None)
+        try:
+            raw = await asyncio.to_thread(_dep_fetch_pkg)
+        except Exception as ex:
+            await say("⛔️ بستهٔ کد در مخزنِ داده نبود: " + f"{type(ex).__name__}: {str(ex)[:120]}",
+                      [[Button.inline("📤 فایل بده", b"up:wait")],
+                       [Button.inline("🔙 برگشت", b"up:home")]])
+            return
+        import io as _io, zipfile as _zf
+        try:
+            with _zf.ZipFile(_io.BytesIO(raw)) as z:
+                files = {n: z.read(n) for n in z.namelist() if not n.endswith("/")}
+        except Exception as ex:
+            await say("⛔️ بستهٔ ذخیره‌شده خراب است: " + str(ex)[:120],
+                      [[Button.inline("🔙 برگشت", b"up:home")]])
+            return
+        up_ok = await _up_commit_and_apply(chat, files, False, say)
+        if up_ok and not _dep_pending():
+            await say("✅ کامیت نشست و نسخه در گیت‌هاب هست.\n"
+                      "♻️ حالا می‌توانی «🔄 فقط ری‌استارت کن» را بزنی — این بار عقب برنمی‌گردد.",
+                      [[Button.inline("🔄 ری‌استارت", b"up:restart")],
+                       [Button.inline("🔙 برگشت", b"up:home")]])
+        return
     if data == "cancel":
         UP_ST.pop(chat, None)
         await say("✖ لغو شد. چیزی تغییر نکرد.",
@@ -26208,6 +30125,17 @@ async def on_up_cb(e):
             os._exit(1)          # سوپروایزر (run_all.py) بلافاصله بالا می‌آورد
         return
     if data == "restart":
+        if _dep_pending():
+            await say("⚠️ نسخهٔ فعلی در گیت‌هاب نیست — اگر الان ری‌استارت کنم، "
+                      "اسپیس از نسخهٔ قدیمی بالا می‌آید.\n\n"
+                      "اول یکی را انجام بده:\n"
+                      "• **🔁 کامیتِ دوباره** (با ریپوی درست)\n"
+                      "• یا **♻️ بازیابیِ نسخه** بعد از ری‌استارت",
+                      [[Button.inline("🔁 کامیتِ دوباره", b"up:retry")],
+                       [Button.inline("⚠️ می‌دانم، ری‌استارت کن", b"up:restart2")],
+                       [Button.inline("🔙 برگشت", b"up:home")]])
+            return
+    if data == "restart2":
         await say("♻️ ری‌استارت… نشانگر گذاشتم؛ بعد از بالا آمدن خبرت می‌کنم.", None)
         try:
             _up_restart(dispatch=True)
@@ -26217,6 +30145,22 @@ async def on_up_cb(e):
         os._exit(1)
         return
     await say(_up_panel_text(), _up_panel_kb())
+
+
+def _dep_boot() -> None:
+    """سطحِ بالاwaterِ نسخه را نگه می‌دارد — اگر روزی عقب رفت، بفهمیم."""
+    try:
+        d = _dep_load()
+        cur = BOT_VERSION
+        if _ver_tuple(cur) > _ver_tuple(d.get("best_ver") or ""):
+            d["best_ver"] = cur
+        d.setdefault("last_ver", cur)
+        d.setdefault("boots", 0)
+        d["boots"] = int(d.get("boots") or 0) + 1
+        d["last_boot"] = time.strftime("%Y-%m-%d %H:%M")
+        _dep_save(d)
+    except Exception:
+        pass
 
 
 async def _up_after_restart():
@@ -31105,6 +35049,7 @@ def main():
     load_group_cfg()
     _tgstore_sync_target()           # 🎯 مقصدِ بکاپ (قبل از init حافظه لازم است)
     _review_load()                   # 🔎 تنظیماتِ بخشِ بررسی
+    _acc_load()                      # 🗂 تنظیماتِ مخاطبین/سیو مسیج
     _gm_load()                       # 🛡 قفل‌های گروه + ⚙️ اتوماسیون
     _dyn_load()                      # 🖼 پروفایل پویا
     _arch_load()                     # 🗂 آرشیو/دیجست
@@ -31182,6 +35127,7 @@ def main():
     except Exception as _e:
         print("[resume] startup:", str(_e)[:100], flush=True)
     try:
+        _dep_boot()
         client.loop.run_until_complete(_up_after_restart())
     except Exception as _e:
         print("[selfupdate] notice:", str(_e)[:100], flush=True)
