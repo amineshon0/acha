@@ -88,7 +88,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.100.0"
+BOT_VERSION = "v25.101.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -36126,29 +36126,28 @@ async def _chl_report_one(key, rec, who_id, kicked_by=None):
 
 
 def _chm_text(uid) -> str:
+    """📢 مدیریت کانال — فقط «📤 گزارش لفت» (خواستِ مدیر)."""
     mine = _chl_mine(uid)
     on = sum(1 for _k, v in mine if v.get("on", True))
-    nf = len([1 for v in (GUARD.get("force") or {}).values() if v.get("on", True)])
-    return ("📢 **مدیریت کانال**\n\n"
-            "کارهای کانالت را از همین‌جا انجام بده:\n\n"
-            f"• 📤 گزارش لفت — {_fa_num(len(mine))} کانال ثبت‌شده "
-            f"({_fa_num(on)} روشن)\n"
-            "   هر کسی از کانال بیرون برود، اسم و آیدی‌اش را برایت می‌فرستم.\n\n"
-            "• 📢 عضویت اجباری کانال — تا عضو کانال نشده، ربات جواب نمی‌دهد"
-            + (f" ({_fa_num(nf)} چت)" if nf else "") + "\n"
-            "• 📥 کانال محدود — دانلود از کانالِ قفل‌شده\n\n"
-            "🗂 دکمهٔ **📤 گزارش لفت** بالا و اولِ لیست است.")
+    body = ("📢 **مدیریت کانال**\n\n"
+            "📤 **گزارش لفت** — هر کسی از کانالت بیرون برود (خودش برود یا "
+            "اخراجش کنند)، اسم و **آیدیِ عددی**‌اش را همین‌جا برایت می‌فرستم.\n\n")
+    if mine:
+        body += (f"✅ {_fa_num(len(mine))} کانال ثبت‌شده "
+                 f"({_fa_num(on)} روشن):\n")
+        for k, v in mine[:8]:
+            body += ("✅ " if v.get("on", True) else "⛔ ") + f"«{v.get('title') or k}»\n"
+    else:
+        body += "📋 هنوز هیچ کانالی ثبت نکرده‌ای — «➕ افزودن کانال» را بزن."
+    return body
 
 
 def _chm_kb(uid):
+    """فقط گزارش لفت — بقیهٔ گزینه‌ها این‌جا نیست (خواستِ مدیر)."""
     mine = _chl_mine(uid)
-    rows = [[Button.inline("📤 گزارش لفت" + (f" ({_fa_num(len(mine))})" if mine else ""),
-                           b"chl:home")]]
-    if int(uid or 0) in ADMIN_IDS:
-        rows.append([Button.inline("📢 عضویت اجباری کانال", b"gd:force")])
-    rows.append([Button.inline("📥 کانال محدود", b"mo:o:dl")])
-    rows.append([Button.inline("🔙 بستن", b"chm:close")])
-    return rows
+    return [[Button.inline("📤 گزارش لفت" + (f" ({_fa_num(len(mine))})" if mine else ""),
+                           b"chl:home")],
+            [Button.inline("🔙 بستن", b"chm:close")]]
 
 
 @client.on(events.NewMessage(pattern=r"^/(?:kb|keyboard|kbtest)$|^🧪 تست کیبورد$"))
