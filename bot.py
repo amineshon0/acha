@@ -12,6 +12,7 @@
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -87,7 +88,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.92.0"
+BOT_VERSION = "v25.98.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -544,6 +545,7 @@ BTN_TAG = "🏷 تگ فایل"
 BTN_COMP = "🗜 کم‌حجم کردن"     # بخش ایزولهٔ کم‌حجم‌سازی
 BTN_HOME = "🏠 منوی اصلی"       # خروج از هر بخش
 BTN_PROFILE = "👤 اطلاعات من"   # کارت کاربر (طلا/دعوت)
+BTN_CHM = "📢 مدیریت کانال"     # مدیریت کانال (دکمهٔ اولش: 📤 گزارش لفت)
 
 # دکمهٔ کیبورد → کلید قابلیت (برای خط‌خوردن و پیام «غیرفعال است»)
 BTN_FEAT = {
@@ -551,6 +553,8 @@ BTN_FEAT = {
     BTN_STT: "stt", BTN_LINK: "link", BTN_YT: "yt", BTN_INSTA: "insta",
     BTN_BARGH: "bargh", BTN_FINDER: "finder", BTN_ANTEN: "anten",
     BTN_SELFDES: "sd", BTN_PDFCUT: "pdfcut", BTN_SC: "sc",
+    "📤 گزارش لفت کانال": "chl",          # (BTN_CHL بعداً تعریف می‌شود)
+    BTN_CHM: "chm",
 }
 FEAT_OFF_SUFFIX = " (غیرفعال)"
 STRIKE_CH = "\u0336"
@@ -1786,6 +1790,7 @@ def _kl(label):
 # (اینها «امکانات» قبلی ربات‌اند و سر جای خودشان در کیبورد می‌مانند؛
 #  «قابلیت‌های» تازهٔ ۲۰۰تایی داخل «🧠 اکانت هوشمند» هستند.)
 KB_LAYOUT = [
+    [BTN_CHM],                  # 📢 مدیریت کانال (گزارش لفت داخلش)
     [BTN_COMP, BTN_TAG],        # فایل: کم‌حجم + تگ
     [BTN_DL, BTN_LINK],         # فایل: کانال محدود + لینک
     [BTN_YT, BTN_INSTA],        # دانلود از اینترنت
@@ -11723,6 +11728,7 @@ def _admin_kb():
                        else "✅ برق کاشان: آزاد", b"bargh:toggle")],
         [Button.inline("📡 لیست پروکسی/کانفیگ", b"a:anten")],
         [Button.inline("🖥 اکانت‌خوان (وصل/قطع)", b"a:login")],
+        [Button.inline("📢 مدیریت کانال — گزارش لفت", b"chm:home")],
         [Button.inline("🏛 تنظیم گروه مای‌ربات", b"a:groupinfo")],
         [Button.inline("🔐 امنیت نشست‌ها", b"a:sec")],
         [Button.inline(f"🔑 کلیدها — AI: {'✅' if _ai_key_now() else '⛔'} (و بقیه)", b"akey:list")],
@@ -12305,6 +12311,25 @@ async def on_text(e):
     _ub_ctx_set(getattr(e, "sender_id", None))
     if not e.is_private:
         return
+    # 📤 مرحلهٔ «کدام کانال؟» برای گزارشِ لفت
+    try:
+        _chl_st = CHL_ST.get(e.chat_id)
+        if _chl_st and _chl_st.get("step") == "chan":
+            if time.time() - float(_chl_st.get("ts") or 0) > 1800:
+                CHL_ST.pop(e.chat_id, None)
+            else:
+                _chl_st["ts"] = time.time()
+                _t = (e.text or "").strip()
+                if _t in ("لغو", "انصراف", "/cancel", BTN_HOME):
+                    CHL_ST.pop(e.chat_id, None)
+                    await e.reply("✖ لغو شد.",
+                                  buttons=[[Button.inline("📤 گزارش لفت",
+                                                          b"chl:home")]])
+                    return
+                if await _chl_take_channel(e, _t):
+                    return
+    except Exception as _ex_chl:
+        log.warning("chl-step: %s", str(_ex_chl)[:100])
     # 🔗 مرحلهٔ اتصال اکانتِ خودِ کاربر (شماره → کد → ۲FA)
     try:
         if await ub_login_text(e):
@@ -16495,6 +16520,8 @@ FEAT_NAMES = {
     "pdfcut":   "✂️ تیکه کردن PDF",
     "sc":       "🎧 سانکلود (آهنگ)",
     "logedit":  "✏️ گزارشِ ویرایش‌ها (در تاپیک گزارش)",
+    "chl":      "📤 گزارش لفتِ کانال",
+    "chm":      "📢 مدیریت کانال",
 }
 
 
@@ -16552,7 +16579,7 @@ FEAT_ORDER = [
     "smart", "more", "trans", "fix",
     "compress", "tag", "dl", "link", "pdfcut", "yt", "insta", "sc", "ai", "stt",
     "bargh", "anten", "selfdes", "finder",
-    "profile", "sub", "help", "support", "home",
+    "chm", "chl", "profile", "sub", "help", "support", "home",
 ]
 
 
@@ -18805,6 +18832,63 @@ async def _restore_user_client():
         log.exception("userbot restore")
 
 
+def _btn_label(b) -> str:
+    """برچسبِ یک دکمه (متن یا اینلاین) — برای مقایسه و نمایش."""
+    for get in (lambda: b.text if isinstance(getattr(b, "text", None), str) else None,
+                lambda: getattr(getattr(b, "button", None), "text", None),
+                lambda: getattr(getattr(getattr(b, "button", None), "text", None),
+                               "__str__", lambda: None)()):
+        try:
+            v = get()
+            if isinstance(v, str):
+                return v
+        except Exception:
+            continue
+    return ""
+
+
+def _kb_rows_text(chat) -> list:
+    out = []
+    try:
+        for row in kb_for(chat):
+            out.append([_btn_label(b) for b in row])
+    except Exception:
+        return []
+    return out
+
+
+def _kb_sig(chat=0) -> str:
+    """اثرِ انگشتِ کیبورد — اگر دکمه‌ای اضافه/کم شود عوض می‌شود."""
+    chat = int(chat or next(iter(ADMIN_IDS), 0) or 0)
+    try:
+        return hashlib.md5(("|".join("+".join(r) for r in _kb_rows_text(chat)))
+                           .encode("utf-8")).hexdigest()[:16]
+    except Exception:
+        return ""
+
+
+async def _kb_refresh_admins(note: str = "") -> int:
+    """کیبوردِ کیبوردیِ تلگرام سمتِ کاربر می‌ماند تا ربات پیامِ تازه با
+    reply_markup بفرستد؛ پس بعد از هر تغییرِ دکمه‌ها باید دوباره بفرستیم."""
+    sent = 0
+    targets = list(admins_known or []) + list(ADMIN_IDS)
+    seen = set()
+    for cid in targets:
+        try:
+            cid = int(cid)
+        except Exception:
+            continue
+        if not cid or cid in seen or cid < 0:
+            continue
+        seen.add(cid)
+        try:
+            await client.send_message(cid, note, buttons=kb_for(cid))
+            sent += 1
+        except Exception as ex:
+            log.warning("kb-refresh: %s", str(ex)[:80])
+    return sent
+
+
 async def _startup_report():
     """گزارش شفاف برای مدیر: هویت اکانت‌خوان + وضعیت هر دو حافظه"""
     try:
@@ -18827,6 +18911,22 @@ async def _startup_report():
         yt_ver = getattr(ytube, "VERSION", "?") if YT_OK else "—"
         ai_ver = getattr(aichat, "VERSION", "?") if AI_OK else "—"
         ig_ver = getattr(insta, "VERSION", "?") if INSTA_OK else "—"
+        # 🔄 اگر دکمه‌های کیبورد عوض شده‌اند، کیبوردِ تازه را بفرست
+        #    (تلگرام کیبوردِ قبلی را نگه می‌دارد تا پیامِ تازه با reply_markup بیاید)
+        try:
+            _sig_now = _kb_sig()
+            _d_st = _dep_load()
+            if _d_st.get("kb_sig") != _sig_now:
+                _d_st["kb_sig"] = _sig_now
+                _dep_save(_d_st)
+                _sent = await _kb_refresh_admins(
+                    f"🔄 **کیبورد به‌روز شد** ({BOT_VERSION})\n\n"
+                    "دکمهٔ «📢 مدیریت کانال» اضافه شد — داخلش «📤 گزارش لفت» است.\n"
+                    "اگر دکمهٔ تازه را نمی‌بینی، همین پیام را ببین و کیبورد را "
+                    "ببند/باز کن.")
+                log.info("startup: کیبوردِ تازه به %d مدیر رفت", _sent)
+        except Exception:
+            log.warning("kb refresh failed", exc_info=True)
         if not globals().get("STARTUP_REPORT"):
             log.info("startup: روشن‌شدن خودکار (%s) → بی‌صدا", RUN_TRIGGER or "auto")
             return
@@ -18845,7 +18945,8 @@ async def _startup_report():
             f"📍 منطقه‌ها: {st_['regions']} | 👥 کاربران: {st_['users']}\n"
             f"🛰 کانفیگ‌های کانال‌ها: {len(anten.custom['v2']) if ANTEN_OK else 0}"
         f" | 📡 پروکسی‌ها: {len(anten.custom['mtproto']) if ANTEN_OK else 0}"
-        + _dep_pending_text())
+        + _dep_pending_text(),
+            buttons=kb_for(int(next(iter(ADMIN_IDS)))))
     except Exception:
         log.exception("startup report")
 
@@ -25076,11 +25177,21 @@ def _ukey_get(name: str) -> str:
 
 
 def _ukey_now(name: str) -> str:
+    """کلیدِ ذخیره‌شده **اولویت دارد** بر متغیرِ محیطی.
+
+    چرا؟ روی اسپیس، `GH_REPO` از قبل با مقدارِ پیش‌فرضِ قالب پر شده است.
+    قبلاً محیط اول بود ⇒ هر بار ری‌استارت، ریپویی که کاربر در ربات ثبت کرده بود
+    نادیده گرفته می‌شد و ربات می‌گفت «`newuser/matin-bot` کد 404» در حالی که
+    ریپوی درست (`amineshon0/acha`) ذخیره شده بود.
+    """
+    rt = (os.environ.get("__UK_" + name) or "").strip()     # تنظیمِ همین اجرا
+    if rt:
+        return rt
+    got = _ukey_get(name)
+    if got:
+        return got
     env_name = (KEY_DEFS.get(name) or ("", "", "", name.upper()))[3]
-    v = (os.environ.get(env_name) or "").strip()
-    if v:
-        return v
-    return _ukey_get(name)
+    return (os.environ.get(env_name) or "").strip()
 
 
 def _ukey_status(name: str) -> str:
@@ -29039,7 +29150,8 @@ def _more_kb():
          Button.inline("🃏 شیطنت", b"mo:o:fun")],
         [Button.inline("⚙️ اتوماسیون", b"mo:o:auto"),
          Button.inline("🔐 حریم خصوصی", b"mo:o:priv")],
-        [Button.inline("🛡 پنل گروه", b"mo:o:panel"),
+        [Button.inline("📢 مدیریت کانال", b"chm:home"),
+         Button.inline("🛡 پنل گروه", b"mo:o:panel"),
          Button.inline("🛡 نگهبان", b"mo:o:guard")],
         [Button.inline("🔒 قفل فایل", b"nw:lock"),
          Button.inline("🔓 باز کردن فایل", b"nw:unlock")],
@@ -29442,6 +29554,38 @@ def _up_detect_repo(limit: int = 25) -> list:
     global UP_SUGGEST
     UP_SUGGEST = out
     return out
+
+
+UP_KIT_HINT = ("bot.py", "persist.py", "run_all.py", "tgstore.py",
+               "requirements-gha.txt", "matin", ".github")
+
+
+def _up_repo_score(full: str) -> int:
+    """چند تا از فایل‌های شناخته‌شدهٔ ربات در ریشهٔ این ریپو هست؟"""
+    code, js = _up_http("GET", f"/repos/{full}/contents")
+    if code != 200 or not isinstance(js, list):
+        return -1
+    names = {str(x.get("name") or "") for x in js if isinstance(x, dict)}
+    return sum(1 for h in UP_KIT_HINT if h in names)
+
+
+def _up_autopick():
+    """ریپوی ثبت‌شده ۴۰۴ داد ⇒ بین ریپوهای کشف‌شده بهترین را برمی‌گرداند."""
+    cands = [x for x in (UP_SUGGEST or []) if x and "/" in x]
+    if not cands:
+        return (None, "")
+    scored = []
+    for r in cands[:8]:
+        try:
+            scored.append((_up_repo_score(r), r))
+        except Exception:
+            scored.append((-1, r))
+    scored.sort(key=lambda t: (-t[0], t[1]))
+    best_sc, best = scored[0]
+    if best_sc <= 0:
+        return (None, "")
+    tie = len(scored) > 1 and scored[1][0] == best_sc
+    return (best, "کدِ کاملِ ربات را دارد" if not tie else "بیشترین فایلِ ربات را دارد")
 
 
 def _up_diag() -> dict:
@@ -30032,13 +30176,39 @@ async def _up_commit_and_apply(chat, files, restart: bool, say=None) -> bool:
         results += ["🧭 " + x for x in (diag.get("lines") or [])]
         if diag.get("fatal"):
             results.append("⛔️ **کامیت انجام نشد:** " + str(diag["fatal"]))
-            _sug = diag.get("suggest") or []
-            if _sug:
-                results.append("🎯 ریپوی درست احتمالاً: "
-                               + " یا ".join("`%s`" % x for x in _sug[:3]))
-                results.append("🛠 «💾 آپدیت → 📦 ریپوی کد» را بزن و یکی را ثبت کن، "
-                               "بعد «🔁 کامیتِ دوباره».")
-            ok = False
+            try:
+                _pick, _why = await asyncio.to_thread(_up_autopick)
+            except Exception:
+                _pick, _why = None, ""
+            if _pick:
+                try:
+                    _set_userkey("ghrepo", _pick)
+                    os.environ["GH_REPO"] = _pick
+                    os.environ["__UK_ghrepo"] = _pick
+                except Exception:
+                    pass
+                try:
+                    _up_sync_env()
+                except Exception:
+                    pass
+                results.append(f"🛠 خودم `{_pick}` را گذاشتم ({_why}) — ذخیره شد و "
+                               "از دفعهٔ بعد همین استفاده می‌شود.")
+                diag = await asyncio.to_thread(_up_diag)
+                results += ["🧭 " + x for x in (diag.get("lines") or [])]
+                if not diag.get("fatal"):
+                    results.append("✅ ریپو درست شد — کامیت را ادامه می‌دهم.")
+                else:
+                    results.append("⛔️ این هم نشد: " + str(diag.get("fatal")))
+            if diag.get("fatal"):
+                _sug = diag.get("suggest") or []
+                if _sug:
+                    results.append("🎯 ریپوهای ممکن: "
+                                   + " یا ".join("`%s`" % x for x in _sug[:3]))
+                    results.append("🛠 دکمهٔ زیر را بزن (یک ضربه) — ثبت می‌کنم و همان "
+                                   "بستهٔ آخر را کامیت می‌کنم.")
+                ok = False
+            else:
+                ok = True
     fast_note = ""
     if ok:
         t_fast = time.time()
@@ -30110,10 +30280,17 @@ async def _up_commit_and_apply(chat, files, restart: bool, say=None) -> bool:
                 pass
     if restart:
         txt += "\n\n♻️ حالا ری‌استارت می‌شوم…"
+    _kb = None
+    if applied and not remote_ok and (UP_SUGGEST or []):
+        _rows = [[Button.inline(f"✅ ثبتِ {_r}", f"up:fix:{_i}".encode())]
+                 for _i, _r in enumerate((UP_SUGGEST or [])[:4])]
+        _rows.append([Button.inline("📦 ریپوی کد", b"up:repo"),
+                      Button.inline("♻️ بازیابیِ نسخه", b"up:rest")])
+        _kb = _rows
     if say:
-        await say(txt, None)
+        await say(txt, _kb)
     else:
-        await client.send_message(chat, txt)
+        await client.send_message(chat, txt, buttons=_kb)
     return bool(applied)
 
 
@@ -32167,7 +32344,8 @@ def _guard_kb():
                        b"gd:pm")],
         [Button.inline(f"👥 مجازها: {len(GUARD.get('allowed') or [])}", b"gd:list"),
          Button.inline(f"⛔ بلاک‌ها: {len(GUARD.get('blocked') or [])}", b"gd:blocked")],
-        [Button.inline("📢 عضویت اجباری کانال", b"gd:force")],
+        [Button.inline("📢 مدیریت کانال", b"chm:home"),
+         Button.inline("📢 عضویت اجباری", b"gd:force")],
         [Button.inline("✖ بستن", b"gd:close")],
     ]
 
@@ -35474,6 +35652,12 @@ def main():
     _load_notes()
     _load_warns()
     _load_userkeys()
+    try:
+        _chl_load()
+        if CHL:
+            log.info("chl: %d کانالِ گزارشِ لفت", len(CHL))
+    except Exception:
+        pass
     load_support()
     try:
         anten.on_need_refresh = _anten_refresh_hook
@@ -35651,6 +35835,473 @@ def _install_exit_handlers():
             _sig.signal(_s, _bye)
         except Exception:
             pass
+
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# 📤 گزارشِ لفتِ کانال — «هر کی از کانالم رفت، آیدی‌اش را برایم بفرست»
+#   قاعده: کاربر می‌گوید «تو را در کانالِ فلان ادمین کردم» ⇒
+#   ۱) چک می‌کنم ربات واقعاً ادمینِ آن کانال باشد
+#   ۲) چک می‌کنم خودِ همان کاربر ادمینِ کانال باشد
+#   ۳) از آن به بعد هر خروجی (خودش رفت / اخراج شد) را با آیدی گزارش می‌دهم
+# ═══════════════════════════════════════════════════════════════════════
+BTN_CHL = "📤 گزارش لفت کانال"
+CHL_FILE = Path("/tmp/chleave.json")
+CHL = {}          # "-100…" → {"title","username","owners":[uid],"on":True,"ts","added_by"}
+CHL_ST = {}       # chat → {"step": "chan", "ts": time.time()}
+CHL_OUTBOX = []   # صفِ گزارش‌های ارسال‌نشده (اگر تلگرام قاطی کرد)
+
+
+def _pal(n):
+    """آیدی به شکلِ لینک‌دار برای گزارش (کاربر با یک ضربه می‌تواند بازش کند)."""
+    try:
+        return "[%s](tg://user?id=%s)" % (_fa_num(n), n)
+    except Exception:
+        return str(n)
+
+
+def _chl_load():
+    global CHL
+    try:
+        d = json.loads(CHL_FILE.read_text(encoding="utf-8") or "{}")
+        CHL = {str(k): v for k, v in (d or {}).items() if isinstance(v, dict)}
+        for v in CHL.values():
+            olds = v.get("owners")
+            if not isinstance(olds, list):
+                own = v.get("owner")
+                v["owners"] = [int(own)] if own else []
+            else:
+                v["owners"] = [int(x) for x in olds if str(x).lstrip("-").isdigit()]
+    except Exception:
+        CHL = {}
+    return CHL
+
+
+def _chl_save():
+    try:
+        CHL_FILE.write_text(json.dumps(CHL, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+    try:
+        persist.mark_dirty()
+    except Exception:
+        pass
+
+
+def _chl_peer_id(ent) -> str:
+    """شناسهٔ کاملِ چت (-100…) — با همین باید با e.chat_id مقایسه شود."""
+    try:
+        from telethon import utils as _tu
+        return str(int(_tu.get_peer_id(ent)))
+    except Exception:
+        try:
+            return str(int(ent.id))
+        except Exception:
+            return ""
+
+
+def _chl_mine(uid) -> list:
+    uid = int(uid or 0)
+    return [(k, v) for k, v in CHL.items()
+            if uid and uid in (v.get("owners") or [])]
+
+
+def _chl_text(uid) -> str:
+    mine = _chl_mine(uid)
+    on = sum(1 for _k, v in mine if v.get("on", True))
+    body = ("📤 **گزارشِ لفتِ کانال**\n\n"
+            "اگر ربات را در کانالت **ادمین** کنی، از این به بعد هر کسی از کانال "
+            "بیرون برود (خودش برود یا اخراجش کنند) **اسم و آیدی‌اش** را همین‌جا "
+            "برایم می‌فرستم.\n\n"
+            "**۳ قدم:**\n"
+            "۱) کانال → Administrators → Add Admin → ربات را اضافه کن\n"
+            "۲) دکمهٔ «➕ افزودن کانال» را بزن\n"
+            "۳) کانال را بفرست: `@username` یا `-1001234567890` یا یک پیام از "
+            "کانال را فوروارد کن\n\n"
+            "خودم دو چیز را چک می‌کنم:\n"
+            "• ربات ادمینِ آن کانال باشد\n"
+            "• **خودِ تو** هم ادمینِ آن کانال باشی (وگرنه کسی نمی‌تواند برای "
+            "کانالِ دیگران گزارش بگیرد)\n\n")
+    if mine:
+        body += f"📋 کانال‌های تو: {_fa_num(len(mine))} (روشن: {_fa_num(on)})\n"
+        for k, v in mine[:10]:
+            mark = "✅" if v.get("on", True) else "⛔"
+            body += f"{mark} «{v.get('title') or k}»\n"
+    else:
+        body += "📋 هنوز هیچ کانالی ثبت نکرده‌ای."
+    return body
+
+
+def _chl_kb(uid):
+    rows = [[Button.inline("➕ افزودن کانال", b"chl:add")]]
+    mine = _chl_mine(uid)
+    for k, v in mine[:8]:
+        mk = "✅" if v.get("on", True) else "⛔"
+        rows.append([Button.inline(f"{mk} {(v.get('title') or k)[:22]}",
+                                   f"chl:t:{k}".encode())])
+    if mine:
+        rows.append([Button.inline("🗑 حذف همهٔ کانال‌هایم", b"chl:delall")])
+    rows.append([Button.inline("🔙 بستن", b"chl:close")])
+    return rows
+
+
+def _chl_card(k) -> str:
+    v = CHL.get(k) or {}
+    return ("📤 **گزارشِ لفت**\n\n"
+            f"📢 کانال: «{v.get('title') or k}»\n"
+            f"🆔 `{k}`"
+            + (f"\n🔗 @{v['username']}" if v.get("username") else "")
+            + f"\n{'✅ روشن' if v.get('on', True) else '⛔ خاموش'}"
+            f"\n👥 تعدادِ صاحبان: {_fa_num(len(v.get('owners') or []))}")
+
+
+def _chl_card_kb(k):
+    v = CHL.get(k) or {}
+    on = v.get("on", True)
+    return [[Button.inline("⛔ خاموشش کن" if on else "✅ روشنش کن",
+                           f"chl:t:{k}".encode())],
+            [Button.inline("🗑 حذفِ این کانال", f"chl:rm:{k}".encode())],
+            [Button.inline("🔙 برگشت", b"chl:home")]]
+
+
+async def _chl_verify(ent, uid):
+    """(ربات ادمین است؟، خودِ کاربر ادمین است؟)"""
+    try:
+        me = await client.get_me()
+    except Exception:
+        me = None
+    b_adm, u_adm = False, False
+    try:
+        p = await client.get_permissions(ent, me)
+        b_adm = bool(getattr(p, "is_admin", False) or getattr(p, "is_creator", False))
+    except Exception:
+        b_adm = False
+    try:
+        p2 = await client.get_permissions(ent, uid)
+        u_adm = bool(getattr(p2, "is_admin", False) or getattr(p2, "is_creator", False))
+    except Exception:
+        u_adm = False
+    return b_adm, u_adm
+
+
+async def _chl_register(chat, uid, ent, title, uname):
+    key = _chl_peer_id(ent)
+    rec = CHL.get(key) or {"title": title, "username": uname or "",
+                           "owners": [], "on": True, "ts": time.time()}
+    rec["title"] = title or rec.get("title") or key
+    if uname:
+        rec["username"] = uname
+    if int(uid) not in (rec.get("owners") or []):
+        (rec.setdefault("owners", [])).append(int(uid))
+    CHL[key] = rec
+    _chl_save()
+    _who = (f"@{uname}" if uname else "—")
+    return ("✅ **ثبت شد**\n\n"
+            f"📢 کانال: «{rec['title']}»\n🆔 `{key}`\n🔗 {_who}\n\n"
+            "از این به بعد هر کسی از این کانال بیرون برود، همین‌جا با اسم و "
+            "**آیدی عددی** برایت می‌فرستم.\n\n"
+            "⚠️ نکته: اگر روزی ربات را از ادمینیِ کانال برداری، گزارشی نمی‌آید.")
+
+
+async def _chl_report_one(key, rec, who_id, kicked_by=None):
+    """گزارشِ یک خروج به همهٔ صاحبانِ همان کانال."""
+    title = rec.get("title") or key
+    name, uname, uid = "", "", who_id
+    if who_id:
+        try:
+            u = await client.get_entity(who_id)
+            name = ((getattr(u, "first_name", "") or "")
+                    + (" " + u.last_name if getattr(u, "last_name", None) else "")).strip()
+            uname = getattr(u, "username", None) or ""
+        except Exception:
+            name = ""
+    kind = "🚪 خودش رفت"
+    if kicked_by and str(kicked_by).lstrip("-").isdigit() and int(kicked_by) != int(who_id or 0):
+        kind = "👢 اخراج شد"
+        try:
+            k = await client.get_entity(int(kicked_by))
+            kn = ((getattr(k, "first_name", "") or "")).strip()
+            kind += f" (توسط {kn or kicked_by})"
+        except Exception:
+            kind += f" (توسط {kicked_by})"
+    body = ("📤 **خروج از کانال**\n\n"
+            f"📢 کانال: «{title}»\n"
+            f"👤 نام: {name or '—'}\n"
+            f"🆔 آیدی: `{uid}`\n"
+            f"🔗 یوزرنیم: {'@' + uname if uname else '—'}\n"
+            f"{kind}\n"
+            f"🕒 {_ir_str()}")
+    sent = 0
+    for own in (rec.get("owners") or []):
+        try:
+            await client.send_message(int(own), body, link_preview=False)
+            sent += 1
+        except Exception as ex:
+            log.warning("chl-report: %s", str(ex)[:90])
+    return sent
+
+
+def _chm_text(uid) -> str:
+    mine = _chl_mine(uid)
+    on = sum(1 for _k, v in mine if v.get("on", True))
+    nf = len([1 for v in (GUARD.get("force") or {}).values() if v.get("on", True)])
+    return ("📢 **مدیریت کانال**\n\n"
+            "کارهای کانالت را از همین‌جا انجام بده:\n\n"
+            f"• 📤 گزارش لفت — {_fa_num(len(mine))} کانال ثبت‌شده "
+            f"({_fa_num(on)} روشن)\n"
+            "   هر کسی از کانال بیرون برود، اسم و آیدی‌اش را برایت می‌فرستم.\n\n"
+            "• 📢 عضویت اجباری کانال — تا عضو کانال نشده، ربات جواب نمی‌دهد"
+            + (f" ({_fa_num(nf)} چت)" if nf else "") + "\n"
+            "• 📥 کانال محدود — دانلود از کانالِ قفل‌شده\n\n"
+            "🗂 دکمهٔ **📤 گزارش لفت** بالا و اولِ لیست است.")
+
+
+def _chm_kb(uid):
+    mine = _chl_mine(uid)
+    rows = [[Button.inline("📤 گزارش لفت" + (f" ({_fa_num(len(mine))})" if mine else ""),
+                           b"chl:home")]]
+    if int(uid or 0) in ADMIN_IDS:
+        rows.append([Button.inline("📢 عضویت اجباری کانال", b"gd:force")])
+    rows.append([Button.inline("📥 کانال محدود", b"mo:o:dl")])
+    rows.append([Button.inline("🔙 بستن", b"chm:close")])
+    return rows
+
+
+@client.on(events.NewMessage(pattern=r"^/(?:kb|keyboard|kbtest)$|^🧪 تست کیبورد$"))
+async def cmd_kb(e):
+    """🧪 وضعیتِ کیبورد: نسخه + هست/نیستِ دکمهٔ «مدیریت کانال» + ردیف‌ها."""
+    rows = _kb_rows_text(e.chat_id)
+    flat = [t for r in rows for t in r]
+    has_chm = BTN_CHM in flat
+    has_chl = BTN_CHL in flat
+    body = ("🧪 **تستِ کیبورد**\n\n"
+            f"نسخهٔ فعال: `{BOT_VERSION}`\n"
+            f"دکمهٔ «{BTN_CHM}»: {'✅ در کیبورد هست' if has_chm else '⛔ نیست'}\n"
+            f"دکمهٔ خامِ «{BTN_CHL}»: {'⚠️ در کیبورد است' if has_chl else '✅ نیست (درست)'}\n"
+            f"تعدادِ ردیف: {_fa_num(len(rows))}\n\n"
+            "**ردیف‌های کیبورد:**\n"
+            + "\n".join("• " + " | ".join(r) for r in rows[:8]))
+    if not has_chm:
+        body += ("\n\n⚠️ **دکمه در این نسخه نیست** — فایل‌های تازه (v25.98.0 یا بالاتر) "
+                 "را نفرست؛ بعد از ری‌استارت خودش می‌آید.")
+    elif rows and rows[0][:1] != [BTN_CHM]:
+        body += "\n\nℹ️ کیبوردِ قدیمی سمتِ تلگرام مانده — کیبورد تازه را الان فرستادم."
+    body += ("\n\n📌 اگر دکمهٔ تازه را نمی‌بینی: کیبورد را ببند و باز کن، "
+             "یا «/start» را بزن.")
+    await client.send_message(e.chat_id, body[:4000], buttons=kb_for(e.chat_id),
+                              link_preview=False)
+
+
+@client.on(events.NewMessage(pattern=r"^(?:📢 مدیریت کانال|/chan|/channel)$"))
+async def btn_chm(e):
+    """📢 مدیریت کانال — دکمهٔ اولِ آن «📤 گزارش لفت» است."""
+    _chl_load()
+    await e.reply(_chm_text(e.sender_id), buttons=_chm_kb(e.sender_id),
+                  link_preview=False)
+
+
+@client.on(events.CallbackQuery(pattern=r"^chm:"))
+async def on_chm_cb(e):
+    chat, uid = e.chat_id, e.sender_id
+    try:
+        await e.answer()
+    except Exception:
+        pass
+    _chl_load()
+    data = e.data.decode()[4:]
+    txt = ("📢 بسته شد." if data == "close" else _chm_text(uid))
+    kb = None if data == "close" else _chm_kb(uid)
+    try:
+        await e.edit(txt[:4000], buttons=kb)
+    except Exception:
+        await client.send_message(chat, txt[:4000], buttons=kb)
+
+
+@client.on(events.NewMessage(pattern=r"^📤 گزارش لفت کانال$|^/chleave$|^/chleave\s"))
+async def btn_chl(e):
+    """(همهٔ کاربران) کارتِ «گزارشِ لفتِ کانال»."""
+    if not feature_enabled("chl") and e.sender_id not in ADMIN_IDS:
+        await e.reply("⛔ این قابلیت فعلاً خاموش است.", buttons=None)
+        return
+    _chl_load()
+    txt = (e.text or "").strip()
+    if txt.startswith("/chleave") and len(txt.split()) > 1:
+        CHL_ST[e.chat_id] = {"step": "chan", "ts": time.time()}
+        if await _chl_take_channel(e, txt.split(None, 1)[1].strip()):
+            return
+    await e.reply(_chl_text(e.sender_id), buttons=_chl_kb(e.sender_id),
+                  link_preview=False)
+
+
+@client.on(events.CallbackQuery(pattern=r"^chl:"))
+async def on_chl_cb(e):
+    data = e.data.decode()[4:]
+    chat, uid = e.chat_id, e.sender_id
+    try:
+        await e.answer()
+    except Exception:
+        pass
+    _chl_load()
+
+    async def say(t, kb=None):
+        try:
+            await e.edit(t[:4000], buttons=kb)
+        except Exception:
+            await client.send_message(chat, t[:4000], buttons=kb)
+
+    if data in ("", "home"):
+        await say(_chl_text(uid), _chl_kb(uid))
+        return
+    if data == "close":
+        try:
+            await e.edit("📤 بسته شد.", buttons=None)
+        except Exception:
+            pass
+        return
+    if data == "add":
+        CHL_ST[chat] = {"step": "chan", "ts": time.time()}
+        await say("📢 **کدام کانال؟**\n\n"
+                  "یکی از این سه را بفرست:\n"
+                  "• `@username` کانال\n"
+                  "• آیدیِ عددی مثل `-1001234567890`\n"
+                  "• یا یک پیام از کانال را همین‌جا **فوروارد** کن\n\n"
+                  "قبلش مطمئن شو ربات **ادمینِ** کانال است.\n"
+                  "(لغو: «لغو»)",
+                  [[Button.inline("🔙 برگشت", b"chl:home")]])
+        return
+    if data.startswith("t:"):
+        k = data[2:]
+        v = CHL.get(k)
+        if not v:
+            await say("⛔ پیدا نشد.", _chl_kb(uid))
+            return
+        v["on"] = not bool(v.get("on", True))
+        CHL[k] = v
+        _chl_save()
+        await say(_chl_card(k), _chl_card_kb(k))
+        return
+    if data.startswith("rm:"):
+        k = data[3:]
+        if k in CHL:
+            CHL.pop(k, None)
+            _chl_save()
+        await say("🗑 حذف شد — از این کانال دیگر گزارشی نمی‌آید.", _chl_kb(uid))
+        return
+    if data == "delall":
+        for k in [k for k, v in CHL.items() if int(uid) in (v.get("owners") or [])]:
+            CHL.pop(k, None)
+        _chl_save()
+        await say("🗑 همهٔ کانال‌های تو حذف شد.", _chl_kb(uid))
+        return
+    await say(_chl_text(uid), _chl_kb(uid))
+
+
+async def _chl_take_channel(e, raw) -> bool:
+    """ورودیِ کاربر (متن یا فوروارد) → کانال → ثبت. True یعنی جواب دادم."""
+    chat = e.chat_id
+    raw = (raw or "").strip()
+    ent = None
+    # ۱) فوروارد از کانال
+    fwd = getattr(getattr(e, "message", None), "fwd_from", None)
+    if fwd is not None:
+        cid = getattr(fwd, "from_id", None) or getattr(fwd, "channel_post", None)
+        try:
+            if cid is not None:
+                ent = await client.get_entity(cid)
+        except Exception:
+            ent = None
+    # ۲) متن: @name / t.me/… / -100…
+    if ent is None and raw:
+        tgt, _mid = _dl_parse_target(raw)
+        if tgt is not None:
+            try:
+                ent = await client.get_entity(tgt)
+            except Exception:
+                ent = None
+    if ent is None:
+        await e.reply("⛔ کانال پیدا نشد.\n\n"
+                      "اگر **خصوصی** است، آیدیِ عددی‌اش (`-100…`) را بفرست یا یک "
+                      "پیام از خودِ کانال را همین‌جا فوروارد کن.\n"
+                      "برای کانالِ عمومی: `@username`\n\n(لغو: «لغو»)")
+        return True
+    _t_ = getattr(ent, "title", None)
+    if not isinstance(_t_, str) or not _t_.strip():
+        CHL_ST.pop(chat, None)
+        await e.reply("⛔ این کانال یا گروه نیست (یک کاربر است).\n"
+                      "یک کانال بفرست: `@username` یا `-100…` یا فوروارد از کانال.")
+        return True
+    title = _t_.strip()
+    uname = getattr(ent, "username", None) or ""
+    b_adm, u_adm = await _chl_verify(ent, e.sender_id)
+    if not b_adm:
+        CHL_ST[chat] = {"step": "chan", "ts": time.time()}      # منتظر می‌مانم
+        await e.reply("⛔ **ربات ادمینِ این کانال نیست.**\n\n"
+                      f"📢 کانال: «{title}»\n\n"
+                      "**چی کار کن:**\n"
+                      "۱) کانال را باز کن\n"
+                      "۲) Administrators (مدیران) → Add Admin (افزودنِ مدیر)\n"
+                      "۳) ربات را انتخاب کن و اجازهٔ «افزودنِ کاربران» را بده\n"
+                      "۴) برگرد و همین کانال را دوباره بفرست\n\n"
+                      "منتظرم — همان‌جا بفرست.",
+                      [[Button.inline("🔙 برگشت", b"chl:home")]])
+        return True
+    if not u_adm:
+        CHL_ST.pop(chat, None)
+        await e.reply("⛔ **تو خودت ادمینِ این کانال نیستی.**\n\n"
+                      f"📢 کانال: «{title}»\n\n"
+                      "ربات در این کانال ادمین هست، ولی گزارش‌ها فقط به **ادمین‌های "
+                      "همان کانال** داده می‌شود (حریم خصوصیِ اعضا).\n"
+                      "اگر خودت ادمینی و این پیام را می‌بینی، آیدیِ عددیِ کانال را "
+                      "بفرست (`-100…`) — با یوزرنیم بعضی وقت‌ها چکِ ادمین شکست "
+                      "می‌خورد.",
+                      [[Button.inline("🔁 دوباره", b"chl:add")],
+                       [Button.inline("🔙 برگشت", b"chl:home")]])
+        return True
+    CHL_ST.pop(chat, None)
+    _chl_save()
+    await e.reply(await _chl_register(chat, e.sender_id, ent, title, uname),
+                  buttons=_chl_kb(e.sender_id), link_preview=False)
+    return True
+
+
+@client.on(events.ChatAction())
+async def on_chl_left(e):
+    """هر خروجی از کانال/گروهی که ثبت شده ⇒ گزارش با آیدی."""
+    try:
+        if not CHL:
+            _chl_load()
+        key = str(e.chat_id)
+        rec = CHL.get(key)
+        if not rec or not rec.get("on", True):
+            return
+        if not (e.user_left or e.user_kicked):
+            return
+        uids = list(getattr(e, "_user_ids", []) or [])
+        who = uids[0] if uids else None
+        if who is None:
+            try:
+                u = await e.get_user()
+                who = getattr(u, "id", None)
+            except Exception:
+                who = None
+        try:
+            me = await client.get_me()
+            if who is not None and getattr(me, "id", None) == who:
+                return                       # خودِ ربات از کانال رفت ⇒ گزارش نده
+        except Exception:
+            pass
+        if who is None:
+            return
+        kicked = None
+        try:
+            _kb = e.kicked_by
+            kicked = getattr(_kb, "id", None) if _kb is not None else None
+        except Exception:
+            kicked = None
+        await _chl_report_one(key, rec, who, kicked)
+    except Exception as ex:
+        log.warning("on_chl_left: %s", str(ex)[:120])
+
 
 
 if __name__ == "__main__":
