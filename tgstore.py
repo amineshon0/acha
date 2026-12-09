@@ -31,6 +31,7 @@ SECTION_INFO = {
     "tgstore_msgid.json": "🧭 شناسه‌ی پیام حافظه",
     "tgstore_group_msgid.json": "🧭 شناسه‌ی پیام گروه",
     "group_cfg.json": "🏛 تنظیمات بخش‌های گروه مای‌ربات",
+    "acc_review.json": "🗂 تنظیماتِ مخاطبین و سیو مسیج",
     "review_cfg.json": "🔎 تنظیمات بخشِ بررسی (اکانت‌خوان)",
     "sd_sessions.json": "📸 نشست کاربران عکس خودمحو",
     "sd_settings.json": "⚙️ حالت دریافت مدیا",
