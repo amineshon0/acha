@@ -48,7 +48,8 @@ FILES = [
     "tgstore_msgid.json",    # شناسه پیام حافظه
     "tgstore_group_msgid.json",
     "group_cfg.json",        # تنظیمات گروه «مای ربات»
-    "review_cfg.json",       # 🔎 تنظیماتِ بخشِ بررسی (اکانت‌خوان)
+    "review_cfg.json",
+    "acc_review.json",       # 🗂 مخاطبین/سیو مسیجِ اکانت‌ها,       # 🔎 تنظیماتِ بخشِ بررسی (اکانت‌خوان)
     "last_backup.json",      # 💾 زمانِ آخرین بکاپِ خودکار
     "toolskit.json",         # ابزارها: توکن تلگراف + تنظیمات
     "privacy.json",          # حریم خصوصی: بی‌اثر/مسدود/حذف خودکار
@@ -88,6 +89,7 @@ FILES = [
     "profile_dyn.json",       # حالت پروفایل پویا + عکس‌های ذخیره‌شده (base64)
     "archivekit.json",        # 🗂 آرشیو/دیجست (قبلاً در هیچ بکاپی نبود)
     "comp_pending.json",      # 🗜 کارهای نیمه‌کارهٔ کم‌حجم‌سازی
+    "deploy_state.json",      # 🧾 نسخه/آپدیتِ آخر + دلیلی که ربات بالا آمد
 ]
 
 # ⚠️ در حالت عادی دست نزن: bot.py و tgstore.py مسیر /tmp را سخت‌کد دارند،
