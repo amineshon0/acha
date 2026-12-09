@@ -87,7 +87,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.87.0"
+BOT_VERSION = "v25.92.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -11765,6 +11765,15 @@ async def on_admin_cb(e):
         except Exception:
             await client.send_message(chat, txt[:4000], buttons=kb)
 
+    # ─── 🔙 برگشت به پنلِ اصلی (a:home / a:menu) ───────────────
+    if data in ("", "home", "menu"):
+        try:
+            UP_ST.pop(chat, None)
+        except Exception:
+            pass
+        await say("🛠 پنلِ مدیریت — چی کار کنیم؟", _admin_kb())
+        return
+
     # ─── 👑 مدیریت طلایی / ⚙️ قابلیت‌ها ───────────────────────
     if data == "gold":
         # فهرست همهٔ کاربران (صفحه‌به‌صفحه) — با دکمهٔ جستجو در همان صفحه
@@ -21851,7 +21860,7 @@ async def _acc_cmd_handler(e):
 # مدیر روشن می‌کند و انتخاب می‌کند کدام دسته‌ها ثبت شوند: پیوی / گروه / چنل / ربات
 REVIEW_FILE = Path("/tmp/review_cfg.json")
 RV_SCOPES = {"private": "👤 پیوی", "group": "👥 گروه",
-             "channel": "📢 چنل", "bot": "🤖 ربات"}
+             "channel": "📢 چنل", "bot": "🤖 ربات (پیوی)"}
 RV_DIRS = {"in": "📥 دریافتی", "out": "📤 ارسال‌شده"}
 RV_DEFAULT = {"on": False, "users": True,
               "scopes": {"private": True, "group": False, "channel": False, "bot": False},
@@ -22382,10 +22391,12 @@ async def _review_mirror(e, uc=None, owner=None) -> bool:
             is_bot = bool(getattr(snd, "bot", False))
         except Exception:
             pass
-        if is_bot:
-            cat = "bot"
-        elif getattr(e, "is_private", False):
-            cat = "private"
+        # 📌 قاعده: جای پیام مهم است، نه اینکه فرستنده ربات باشد.
+        #    ربات ادمینِ گروه که در گروه پیام می‌دهد ⇒ «گروه»
+        #    (با خاموش‌کردنِ گروه، پیامش هم نمی‌آید)
+        #    «ربات» فقط برای پیویِ ربات‌هاست.
+        if getattr(e, "is_private", False):
+            cat = "bot" if is_bot else "private"
         elif getattr(e, "is_channel", False):
             cat = "channel"
         else:
@@ -22436,9 +22447,15 @@ async def _review_mirror(e, uc=None, owner=None) -> bool:
             _mts = _mts.timestamp() if hasattr(_mts, "timestamp") else None
         except Exception:
             _mts = None
+        _bot_tag = ""
+        if is_bot:
+            _bn = (getattr(snd, "first_name", None) or getattr(snd, "title", None) or "")
+            _bu = getattr(snd, "username", None)
+            _bot_tag = ("🤖 ربات" + (": " + _bn if _bn else "")
+                        + (f" (@{_bu})" if _bu else "") + "\n")
         head = (f"{arrow} · {RV_SCOPES.get(cat, cat)} · 🕒 "
                 f"{_ir_hhmm(_mts)}\n"
-                + _own +
+                + _bot_tag + _own +
                 f"📍 {title or peer}" + (f"\n👤 {who}" if who else "")
                 + (f"\n🆔 `{peer}`" if ADMIN_IDS else ""))
         body = (getattr(m, "raw_text", "") or "").strip()
@@ -29291,7 +29308,7 @@ def _up_probe_text(r: dict) -> str:
     return "\n".join(lines)
 
 
-def _up_http(method: str, path: str, payload=None, timeout: int = 40):
+def _up_http(method: str, path: str, payload=None, timeout: int = 40, raw: bool = False):
     """درخواست به API گیت‌هاب با urllib (بدون وابستگی اضافه)."""
     import json as _json
     import urllib.error as _uerr
@@ -29303,14 +29320,18 @@ def _up_http(method: str, path: str, payload=None, timeout: int = 40):
         data = _json.dumps(payload).encode("utf-8")
     req = _ureq.Request(url, data=data, method=method.upper(), headers={
         "Authorization": f"Bearer {UP_TOKEN}",
-        "Accept": "application/vnd.github+json",
+        "Accept": ("application/vnd.github.raw" if raw
+                   else "application/vnd.github+json"),
         "X-GitHub-Api-Version": "2022-11-28",
         "Content-Type": "application/json",
         "User-Agent": "achar-bot-selfupdate",
     })
     try:
         with _ureq.urlopen(req, timeout=timeout) as r:
-            body = r.read().decode("utf-8", "replace")
+            blob = r.read()
+            if raw:
+                return (r.status, blob)
+            body = blob.decode("utf-8", "replace")
             try:
                 return (r.status, _json.loads(body) if body.strip() else {})
             except Exception:
@@ -29459,8 +29480,13 @@ def _up_diag() -> dict:
             out["lines"].append("🛠 دکمهٔ «📦 ریپوی کد» را بزن و یکی را ثبت کن "
                                 "(یا `/ghrepo owner/repo`) — بعد «🔁 کامیتِ دوباره».")
         else:
-            out["lines"].append("🔎 هیچ‌کدام از ریپوهای این توکن `bot.py` در ریشه ندارد؛ "
-                                "ریپوی کد را دستی بده: «📦 ریپوی کد» یا `/ghrepo owner/repo`.")
+            out["lines"].append(
+                "🔎 هیچ ریپویی از این توکن فایلِ `bot.py` در ریشه ندارد — "
+                "یعنی کدِ ربات روی گیت‌هاب نیست (روی خودِ اسپیس است).")
+            out["lines"].append(
+                "✅ لازم هم نیست: نسخهٔ تازه در مخزنِ داده (`bot-data`) هست و "
+                "از این به بعد در هر بوت **خودکار برمی‌گردد** "
+                "(`DEP_AUTO_RESTORE=1`).")
         return out
     out["lines"].append(f"📦 ریپو: ✅ `{UP_REPO}`")
     perms = (js or {}).get("permissions") or {}
@@ -29489,22 +29515,107 @@ def _up_diag() -> dict:
     return out
 
 
+def _up_remote_bytes(path: str = "bot.py") -> bytes:
+    """محتوای فایلِ ریپو — با احتیاطِ فایل‌های بزرگ‌تر از ۱ مگ (contents خالی می‌دهد)."""
+    import base64 as _b64
+    code, js = _up_http("GET", f"/repos/{UP_REPO}/contents/{path}?ref={UP_BRANCH}",
+                        timeout=60)
+    if code == 200 and isinstance(js, dict):
+        c = js.get("content") or ""
+        if c:
+            try:
+                return _b64.b64decode(c)
+            except Exception:
+                pass
+        # 📌 فایل > ۱ مگ: GitHub content را خالی و encoding=none می‌دهد
+        if (js.get("encoding") == "none") or int(js.get("size") or 0) > 0:
+            size_remote = int(js.get("size") or 0)
+            try:                                # راهِ دوم: raw از همان API
+                c2, raw = _up_http("GET", f"/repos/{UP_REPO}/contents/{path}?ref={UP_BRANCH}",
+                                   timeout=120, raw=True)
+                if c2 == 200 and isinstance(raw, (bytes, bytearray)):
+                    return bytes(raw)
+            except Exception:
+                pass
+            try:                                # راهِ سوم: raw.githubusercontent
+                import urllib.request as _ur
+                url = (f"https://raw.githubusercontent.com/{UP_REPO}/{UP_BRANCH}/{path}")
+                req = _ur.Request(url, headers={"Authorization": f"Bearer {UP_TOKEN}",
+                                                "User-Agent": "achar-bot"})
+                with _ur.urlopen(req, timeout=120) as r:
+                    return r.read()
+            except Exception:
+                pass
+            return b""
+    return b""
+
+
 def _up_verify_remote(ver: str) -> tuple:
     """آیا نسخهٔ تازه واقعاً در گیت‌هاب نشست؟ (وگرنه ری‌استارت = برگشت به نسخهٔ قبلی)"""
-    import base64 as _b64
     if not ver:
         return (False, "نسخه در بسته پیدا نشد")
-    code, js = _up_http("GET", f"/repos/{UP_REPO}/contents/bot.py?ref={UP_BRANCH}",
-                        timeout=60)
-    if code != 200:
-        return (False, f"خواندنِ `bot.py` از ریپو ناموفق (کد {code})")
     try:
-        raw = _b64.b64decode((js or {}).get("content") or "")
-    except Exception:
-        return (False, "محتوای `bot.py` از ریپو خوانده نشد")
+        raw = _up_remote_bytes("bot.py")
+    except Exception as ex:
+        return (False, f"خواندنِ `bot.py` ناموفق: {type(ex).__name__}")
+    if not raw:
+        return (False, "`bot.py` از گیت‌هاب خوانده نشد")
     if str(ver).encode() in raw:
-        return (True, f"`{ver}` در گیت‌هاب هست ✅")
-    return (False, f"`{ver}` در گیت‌هاب **نیست** — کامیت ننشست")
+        return (True, f"`{ver}` در گیت‌هاب هست ✅ ({fmt_size(len(raw))})")
+    head = raw[:200].decode("utf-8", "replace") if raw else ""
+    import re as _re2
+    m = _re2.search(r'BOT_VERSION\s*=\s*"([^"]+)"', head)
+    now = m.group(1) if m else "?"
+    return (False, f"در گیت‌هاب `{now}` است، نه `{ver}`")
+
+
+def _dep_sync_persist() -> str:
+    """توکن/مخزنِ داده را به persist بده (اگر فقط در «🔑 کلیدها» بود)."""
+    try:
+        tok = (getattr(persist, "GH_PAT", "") or "").strip()
+        if not tok:
+            tok = ((_ukey_now("ghpat") or UP_TOKEN or "") or "").strip()
+            if tok:
+                persist.GH_PAT = tok
+        dr = (getattr(persist, "GH_DATA_REPO", "") or "").strip()
+        if not dr:
+            env_dr = (os.environ.get("GH_DATA_REPO") or "").strip()
+            if env_dr and "/" in env_dr:
+                persist.GH_DATA_REPO = env_dr
+        return tok
+    except Exception as ex:
+        log.warning("dep-sync: %s", str(ex)[:100])
+        return ""
+
+
+def _dep_pkg_info() -> dict:
+    """(تشخیصی) وضعیتِ بستهٔ کد در مخزنِ داده — برای دکمهٔ «🧪 مخزنِ داده»."""
+    out = {"full": "", "branch": "", "exists": False, "size": 0, "code": 0, "err": ""}
+    try:
+        tok = _dep_sync_persist()
+        if not tok:
+            out["err"] = "توکنِ گیت‌هاب در دسترس نیست"
+            return out
+        out["full"] = persist._gh_repo_full() or ""
+        if not out["full"]:
+            out["err"] = "مخزنِ داده معلوم نشد (GH_DATA_REPO یا توکن)"
+            return out
+        persist._gh_ensure_repo(out["full"])
+        out["branch"] = persist._gh_branch(out["full"])
+        import requests
+        url = f"https://api.github.com/repos/{out['full']}/contents/code/last_pkg.zip"
+        r = requests.get(url, headers=persist._gh_headers(), timeout=30)
+        out["code"] = r.status_code
+        if r.status_code == 200:
+            js = r.json() or {}
+            out["exists"] = True
+            out["size"] = int(js.get("size") or 0)
+            out["sha"] = (js.get("sha") or "")[:7]
+        else:
+            out["err"] = (r.text or "")[:120]
+    except Exception as ex:
+        out["err"] = f"{type(ex).__name__}: {str(ex)[:120]}"
+    return out
 
 
 def _dep_push_pkg(files: dict, ver: str) -> str:
@@ -29517,6 +29628,7 @@ def _dep_push_pkg(files: dict, ver: str) -> str:
     except Exception:
         return "ماژول requests نیست"
     try:
+        _dep_sync_persist()
         full = persist._gh_repo_full()
         if not full:
             return "مخزنِ داده معلوم نشد"
@@ -29546,16 +29658,56 @@ def _dep_push_pkg(files: dict, ver: str) -> str:
 
 
 def _dep_fetch_pkg() -> bytes:
+    """بستهٔ کد را از مخزنِ داده می‌گیرد — با سه راه و پیامِ خطای دقیق."""
     import base64 as _b64
-    import requests
+    try:
+        import requests
+    except Exception as ex:
+        raise RuntimeError("ماژول requests نیست: " + str(ex)[:60])
+    tok = _dep_sync_persist()
+    if not tok:
+        raise RuntimeError("توکنِ گیت‌هاب پیدا نشد (GH_PAT یا 🔑 کلیدها)")
     full = persist._gh_repo_full()
     if not full:
-        raise RuntimeError("مخزنِ داده معلوم نیست")
-    url = f"https://api.github.com/repos/{full}/contents/code/last_pkg.zip"
-    r = requests.get(url, headers=persist._gh_headers(), timeout=90)
-    if r.status_code != 200:
-        raise RuntimeError(f"دانلود بسته (کد {r.status_code})")
-    return _b64.b64decode((r.json() or {}).get("content") or "")
+        raise RuntimeError("مخزنِ داده معلوم نشد — GH_DATA_REPO را بگذار مثل owner/bot-data")
+    try:
+        persist._gh_ensure_repo(full)
+    except Exception:
+        pass
+    br = persist._gh_branch(full) or "main"
+    api = f"https://api.github.com/repos/{full}/contents/code/last_pkg.zip"
+    tried = []
+    # ۱) JSON API (اگر فایل < ۱ مگ باشد content می‌دهد)
+    try:
+        r = requests.get(api, headers=persist._gh_headers(), timeout=90)
+        tried.append(f"API:{r.status_code}")
+        if r.status_code == 200:
+            c = (r.json() or {}).get("content") or ""
+            if c:
+                return _b64.b64decode(c)
+    except Exception as ex:
+        tried.append("API:err")
+        log.warning("dep-fetch api: %s", str(ex)[:100])
+    # ۲) raw از همان API
+    try:
+        r = requests.get(api, headers=persist._gh_headers(raw=True), timeout=120)
+        tried.append(f"RAW:{r.status_code}")
+        if r.status_code == 200 and r.content[:2] == b"PK":
+            return r.content
+    except Exception as ex:
+        tried.append("RAW:err")
+        log.warning("dep-fetch raw: %s", str(ex)[:100])
+    # ۳) raw.githubusercontent
+    try:
+        ru = f"https://raw.githubusercontent.com/{full}/{br}/code/last_pkg.zip"
+        r = requests.get(ru, headers={"Authorization": f"Bearer {tok}"}, timeout=120)
+        tried.append(f"GHU:{r.status_code}")
+        if r.status_code == 200 and r.content[:2] == b"PK":
+            return r.content
+    except Exception as ex:
+        tried.append("GHU:err")
+        log.warning("dep-fetch raw.githubusercontent: %s", str(ex)[:100])
+    raise RuntimeError(f"بستهٔ کد در `{full}` (شاخهٔ `{br}`) گرفته نشد — {' · '.join(tried)}")
 
 
 def _dep_pending() -> dict:
@@ -29600,8 +29752,109 @@ def _dep_pending_text() -> str:
     if not p:
         return ""
     return ("\n⚠️ **نسخه عقب رفت!** کدِ در حالِ اجرا `%s` است ولی آخرین آپدیتِ تو "
-            "`%s` بود.\n💡 یعنی کامیت در گیت‌هاب ننشست و اسپیس از نسخهٔ قدیمی بالا آمد."
+            "`%s` بود.\n💡 یعنی کامیت در گیت‌هاب ننشست و اسپیس از نسخهٔ قدیمی بالا آمد.\n"
+            "🧩 بستهٔ تازه در `bot-data` است — «♻️ بازیابیِ نسخه» یا در بوتِ بعدی "
+            "**خودکار** برمی‌گردد."
             % (BOT_VERSION, p.get("ver")))
+
+
+def _git_blob_sha(data: bytes) -> str:
+    """sha گیت برای یک blob — تا فایل‌های بدونِ تغییر را رد کنیم."""
+    import hashlib
+    import zlib
+    h = hashlib.sha1()
+    if isinstance(data, str):
+        data = data.encode()
+    h.update(b"blob " + str(len(data)).encode() + b"\x00" + data)
+    return h.hexdigest()
+
+
+def _up_remote_tree(branch: str = "") -> dict:
+    """{path: sha} کلِ درختِ شاخه — یک درخواست."""
+    br = branch or UP_BRANCH
+    code, js = _up_http("GET", f"/repos/{UP_REPO}/git/trees/{br}?recursive=1")
+    out = {}
+    if code == 200 and isinstance(js, dict):
+        for it in (js.get("tree") or []):
+            if it.get("type") == "blob":
+                out[str(it.get("path") or "")] = str(it.get("sha") or "")
+    return out
+
+
+def _up_commit_batch(files: dict, message: str = "🚀 آپدیت از تلگرام",
+                     workers: int = 8) -> tuple:
+    """⚡ همهٔ فایل‌ها با **یک کامیت** (Git Data API) — چند ده برابر سریع‌تر.
+
+    چرا: روشِ قدیمی برای هر فایل GET+PUT می‌زد؛ با ۴۱ فایل ⇒ ~۸۲ درخواست
+    (چند دقیقه). این‌جا: ۱ درخت + N آپلودِ موازی + ۱ کامیت + ۱ ریفرنس.
+    فایل‌های بدونِ تغییر (sha برابر) کلاً رد می‌شوند.
+    """
+    import base64
+    try:
+        import concurrent.futures as _cf
+    except Exception:
+        _cf = None
+    code, ref = _up_http("GET", f"/repos/{UP_REPO}/git/ref/heads/{UP_BRANCH}")
+    if code != 200 or not isinstance(ref, dict):
+        return (False, f"خواندنِ شاخه ناموفق (کد {code})", 0, 0)
+    head = ((ref.get("object") or {}).get("sha") or "")
+    if not head:
+        return (False, "sha شاخه خوانده نشد", 0, 0)
+    code, cjs = _up_http("GET", f"/repos/{UP_REPO}/git/commits/{head}")
+    base_tree = ((cjs or {}).get("tree") or {}).get("sha") or "" if code == 200 else ""
+    remote = _up_remote_tree(UP_BRANCH)
+    todo, skipped = {}, 0
+    for name, data in files.items():
+        path = str(name).lstrip("./").lstrip("/")
+        if path.startswith(".github/") or path.startswith("matin/") or "/" in path:
+            path = str(name).lstrip("/")
+        if remote.get(path) and remote.get(path) == _git_blob_sha(data):
+            skipped += 1
+            continue
+        todo[path] = data
+    if not todo:
+        return (True, f"هیچ فایلی عوض نشده ({_fa_num(skipped)} فایل یکسان)", skipped, 0)
+
+    def _mk_blob(item):
+        path, data = item
+        c, j = _up_http("POST", f"/repos/{UP_REPO}/git/blobs",
+                        {"content": base64.b64encode(data).decode("ascii"),
+                         "encoding": "base64"}, timeout=120)
+        return (path, (c, (j or {}).get("sha") or "", c))
+
+    results = []
+    if _cf and len(todo) > 1:
+        with _cf.ThreadPoolExecutor(max_workers=max(2, min(int(workers) or 8, 12))) as ex:
+            results = list(ex.map(_mk_blob, todo.items()))
+    else:
+        results = [_mk_blob(it) for it in todo.items()]
+    tree, bad = [], []
+    for path, (c, sha, _c2) in results:
+        if c in (200, 201) and sha:
+            tree.append({"path": path, "mode": "100644", "type": "blob", "sha": sha})
+        else:
+            bad.append(f"{path}({c})")
+    if bad:
+        return (False, "آپلودِ blob ناموفق: " + ", ".join(bad[:3]), skipped, len(tree))
+    body = {"tree": tree}
+    if base_tree:
+        body["base_tree"] = base_tree
+    code, tjs = _up_http("POST", f"/repos/{UP_REPO}/git/trees", body, timeout=120)
+    if code not in (200, 201):
+        return (False, f"ساختِ درخت ناموفق (کد {code})", skipped, len(tree))
+    tree_sha = (tjs or {}).get("sha")
+    code, cjs2 = _up_http("POST", f"/repos/{UP_REPO}/git/commits",
+                          {"message": message, "tree": tree_sha, "parents": [head]},
+                          timeout=120)
+    if code not in (200, 201):
+        return (False, f"ساختِ کامیت ناموفق (کد {code})", skipped, len(tree))
+    new_sha = (cjs2 or {}).get("sha")
+    code, _r = _up_http("PATCH", f"/repos/{UP_REPO}/git/refs/heads/{UP_BRANCH}",
+                        {"sha": new_sha, "force": False}, timeout=120)
+    if code not in (200, 201):
+        return (False, f"به‌روزکردنِ شاخه ناموفق (کد {code})", skipped, len(tree))
+    return (True, f"یک کامیت: `{str(new_sha)[:7]}` · {_fa_num(len(tree))} فایل "
+                  f"(بدونِ تغییر: {_fa_num(skipped)})", skipped, len(tree))
 
 
 def _up_local_path(name: str) -> Path:
@@ -29702,11 +29955,14 @@ def _up_panel_kb():
             [Button.inline("🔎 تست اتصال", b"up:check"),
              Button.inline("📊 وضعیت", b"up:status")],
             [Button.inline("📦 ریپوی کد (owner/repo)", b"up:repo")],
+            [Button.inline("🧪 مخزنِ داده (تشخیص)", b"up:diag")],
             [Button.inline("🔁 کامیتِ دوبارهٔ آخرین بسته", b"up:retry")],
             [Button.inline("🔑 تعویض توکن / اکانت جدید", b"up:tok")],
             [Button.inline("🔄 فقط ری‌استارت کن", b"up:restart")]]
     if not ok:
         rows.insert(0, [Button.inline("⚙️ راهنمای توکن", b"up:help")])
+    for _i, _c in enumerate((UP_SUGGEST or [])[:3]):
+        rows.insert(_i, [Button.inline("✅ درستش کن: " + _c, f"up:fix:{_i}".encode())])
     if _dep_pending():
         rows.insert(0, [Button.inline("♻️ بازیابیِ نسخه (از مخزنِ داده)", b"up:rest")])
         rows.insert(0, [Button.inline("🔁 کامیتِ دوباره (ریپوی کد)", b"up:retry")])
@@ -29783,19 +30039,40 @@ async def _up_commit_and_apply(chat, files, restart: bool, say=None) -> bool:
                 results.append("🛠 «💾 آپدیت → 📦 ریپوی کد» را بزن و یکی را ثبت کن، "
                                "بعد «🔁 کامیتِ دوباره».")
             ok = False
+    fast_note = ""
     if ok:
+        t_fast = time.time()
+        try:
+            _b_ok, _b_msg, _skip, _n = await asyncio.to_thread(
+                _up_commit_batch, files, f"🚀 آپدیت از تلگرام ({new_ver})")
+        except Exception as ex:
+            _b_ok, _b_msg = False, f"{type(ex).__name__}: {str(ex)[:80]}"
+        if _b_ok:
+            results.append("⚡ " + _b_msg + " · %.1fs" % (time.time() - t_fast))
+            commit_ok = max(1, len(files) - int(_skip or 0))
+            fast_note = "fast"
+        else:
+            results.append(f"⚡ مسیرِ سریع نشد ({_b_msg}) — فایل‌به‌فایل می‌روم…")
+    if ok and fast_note != "fast":
         for name, data in files.items():
             good, msg = await asyncio.to_thread(
                 _up_put_file, name, data,
                 f"🚀 آپدیت از تلگرام: {name}")
             results.append(("☁️ " + ("✅" if good else "❌") + f" `{name}` — {msg}"))
             commit_ok += int(bool(good))
-        if commit_ok:
+    if ok and commit_ok:
             v_ok, v_msg = await asyncio.to_thread(_up_verify_remote, new_ver)
             results.append("🔎 تأییدِ گیت‌هاب: " + v_msg)
             remote_ok = bool(v_ok)
     else:
         results.append(f"⚠️ گیت‌هاب: {why if not UP_TOKEN or not UP_REPO else 'کامیت نشد (بالا را بخوان)'}")
+    _old_ver = BOT_VERSION
+    try:
+        _d0 = _dep_load()
+        _d0["prev_ver"] = _old_ver
+        _dep_save(_d0)
+    except Exception:
+        pass
     applied = await asyncio.to_thread(_up_apply_local, files)
     results.append("💾 روی رانر جایگزین شد: " + (", ".join(applied) or "—"))
     # 🧩 پشتیبانِ کد در مخزنِ داده — تا اگر ریپوی کد عقب بود، نسخه گم نشود
@@ -29827,6 +30104,10 @@ async def _up_commit_and_apply(chat, files, restart: bool, say=None) -> bool:
         if restart:
             txt += "\n⚠️ پس ری‌استارت را عمداً انجام **نمی‌دهم** تا نسخه از دست نرود."
             restart = False
+            try:
+                globals()["DEP_HOLD_RESTART"] = True      # صداکننده هم ری‌استارت نکند
+            except Exception:
+                pass
     if restart:
         txt += "\n\n♻️ حالا ری‌استارت می‌شوم…"
     if say:
@@ -29846,7 +30127,7 @@ def _up_restart(dispatch: bool = True) -> tuple:
         pass
     try:                      # تا پیامِ «روشن شد» بگوید آپدیت بود، نه «دستی»
         d = _dep_load()
-        d["restart"] = {"reason": "update", "frm": d.get("last_ver") or "—",
+        d["restart"] = {"reason": "update", "frm": d.get("prev_ver") or d.get("last_ver") or "—",
                         "ver": BOT_VERSION, "ts": time.time()}
         _dep_save(d)
     except Exception:
@@ -29986,7 +30267,11 @@ async def on_up_cb(e):
                   [[Button.inline("🔙 برگشت", b"up:home")]])
         return
     if data == "check":
-        await say("🔎 در حال تست اتصال به گیت‌هاب…", None)
+        await say("🔎 در حال تست اتصال به گیت‌هاب و پیدا کردنِ ریپوی کد…", None)
+        try:
+            await asyncio.to_thread(_up_detect_repo)
+        except Exception:
+            pass
         try:
             _rep = await asyncio.to_thread(_up_probe)
         except Exception as ex:
@@ -30065,9 +30350,16 @@ async def on_up_cb(e):
         return
     if data == "repo":
         cur = UP_REPO or "—"
-        sug = ("\n\n🔎 پیشنهاد (از ریپوهای خودت): " +
-               ", ".join("`%s`" % x for x in UP_SUGGEST[:5])) if UP_SUGGEST else \
-              "\n\n🔎 هنوز کاندیدی پیدا نکردم — «🔎 تست اتصال» را بزن تا بگردم."
+        if UP_SUGGEST:
+            sug = ("\n\n🔎 پیشنهاد (از ریپوهای خودت): "
+                   + ", ".join("`%s`" % x for x in UP_SUGGEST[:5]))
+        else:
+            sug = ("\n\nℹ️ **هیچ ریپویی از تو `bot.py` ندارد** — یعنی کدِ ربات روی "
+                   "گیت‌هاب نیست (روی خودِ اسپیس است).\n"
+                   "✅ **لازم هم نیست:** نسخهٔ تازه در `bot-data` ذخیره شده و از این "
+                   "به بعد در هر بوت **خودکار برمی‌گردد**.\n"
+                   "📌 فقط اگر می‌خواهی کد در گیت‌هاب هم کامیت شود، یک ریپو بساز و "
+                   "همین‌جا `owner/repo` را بده.")
         ADMIN_KEY_ST[chat] = {"step": "key", "name": "ghrepo", "ts": time.time()}
         await say("📦 **ریپوی کد** — نامِ درست را بفرست:\n\n"
                   f"الان: `{cur}`\n\n"
@@ -30075,6 +30367,77 @@ async def on_up_cb(e):
                   "بعد از ثبت، خودم شاخه را چک می‌کنم و کامیت می‌زنم."
                   + sug + "\n\n(لغو: «لغو»)",
                   [[Button.inline("🔙 برگشت", b"up:home")]])
+        return
+    if data.startswith("fix:"):
+        try:
+            idx = int(data.split(":", 1)[1])
+        except Exception:
+            idx = 0
+        cands = UP_SUGGEST or []
+        if idx >= len(cands):
+            await say("⛔️ کاندیدی نیست — «🔎 تست اتصال» را بزن تا بگردم.",
+                      [[Button.inline("🔎 تست اتصال", b"up:check")],
+                       [Button.inline("📦 ریپوی کد", b"up:repo")]])
+            return
+        pick = cands[idx]
+        await say(f"🛠 ریپو را روی `{pick}` می‌گذارم و همان بستهٔ آخر را کامیت می‌کنم…", None)
+        try:
+            _set_userkey("ghrepo", pick)
+            os.environ["GH_REPO"] = pick
+        except Exception as ex:
+            log.warning("up-fix-set: %s", str(ex)[:100])
+        try:
+            _up_sync_env()
+        except Exception:
+            pass
+        try:
+            raw = await asyncio.to_thread(_dep_fetch_pkg)
+        except Exception:
+            raw = None
+        if raw:
+            import io as _io2, zipfile as _zf2
+            try:
+                with _zf2.ZipFile(_io2.BytesIO(raw)) as z2:
+                    files = {n: z2.read(n) for n in z2.namelist() if not n.endswith("/")}
+            except Exception:
+                files = {}
+        else:
+            files = {}
+        if not files:
+            await say(f"✅ ریپو روی `{pick}` ثبت شد.\n"
+                      "ℹ️ بستهٔ کدی در مخزنِ داده نبود؛ حالا فایل/زیپِ کد را بفرست تا کامیت کنم.",
+                      [[Button.inline("📤 فایل بده", b"up:wait")],
+                       [Button.inline("📦 ریپو را دستی بده", b"up:repo")]])
+            return
+        await _up_commit_and_apply(chat, files, False, say)
+        if not _dep_pending():
+            await say("✅ کامیت نشست و نسخه در گیت‌هاب هست.\n"
+                      "♻️ حالا «🔄 ری‌استارت» بزن — این بار عقب برنمی‌گردد.",
+                      [[Button.inline("🔄 ری‌استارت", b"up:restart")],
+                       [Button.inline("🔙 برگشت", b"up:home")]])
+        else:
+            await say("⚠️ باز هم کامیت نشد — پیامِ بالا دلیلش را می‌گوید.\n"
+                      "اگر شاخه یا توکن مشکل داشت، «📦 ریپوی کد» را دستی بده "
+                      "(مثل `owner/repo#master`).",
+                      [[Button.inline("📦 ریپوی کد", b"up:repo")],
+                       [Button.inline("🔎 تست اتصال", b"up:check")]])
+        return
+    if data == "diag":
+        await say("🧪 دارم مخزنِ داده و بستهٔ کد را چک می‌کنم…", None)
+        inf = await asyncio.to_thread(_dep_pkg_info)
+        txt = ("🧪 **مخزنِ داده و بستهٔ کد**\n\n"
+               f"📦 مخزن: `{inf.get('full') or '—'}`\n"
+               f"🌿 شاخه: `{inf.get('branch') or '—'}`\n"
+               f"📄 `code/last_pkg.zip`: "
+               + (f"✅ هست ({fmt_size(inf['size'])} · `{inf.get('sha') or ''}`)"
+                  if inf.get("exists") else f"⛔️ نیست (کد {_fa_num(inf.get('code') or 0)})")
+               + (f"\n⚠️ {inf['err']}" if inf.get("err") else "")
+               + "\n\nℹ️ اگر «نیست» بود، یعنی هنوز آپدیتی از تلگرام نرفته که بسته‌اش "
+                 "ذخیره شود — یک بار فایل/زیپِ کد را بده تا ساخته شود.\n"
+               + _ir_now_line())
+        await say(txt, [[Button.inline("🔁 تلاشِ دوباره", b"up:retry")],
+                        [Button.inline("📤 فایل بده", b"up:wait")],
+                        [Button.inline("🔙 برگشت", b"up:home")]])
         return
     if data == "retry":
         await say("🔁 بستهٔ آخر را از مخزنِ داده می‌گیرم و روی ریپوی کد کامیت می‌کنم…", None)
@@ -30115,7 +30478,9 @@ async def on_up_cb(e):
         await say("🚀 شروع آپدیت…", None)
         ok_apply = await _up_commit_and_apply(chat, files, restart, say)
         UP_ST.pop(chat, None)
-        if restart and ok_apply:
+        if _dep_pending():
+            globals()["DEP_HOLD_RESTART"] = True
+        if restart and ok_apply and not globals().get("DEP_HOLD_RESTART"):
             await asyncio.sleep(3)
             try:
                 _up_restart(dispatch=True)
@@ -30161,6 +30526,74 @@ def _dep_boot() -> None:
         _dep_save(d)
     except Exception:
         pass
+
+
+DEP_AUTO = os.environ.get("DEP_AUTO_RESTORE", "1").strip().lower() not in (
+    "0", "off", "false", "no")
+DEP_AUTO_MAX = max(1, int(float(os.environ.get("DEP_AUTO_TRIES", "2") or 2)))
+
+
+async def _dep_autorestore(boot_wait: float = 0.0) -> str:
+    """اگر نسخهٔ ذخیره‌شده از کدِ در حالِ اجرا جلوتر است، خودش فایل‌ها را برمی‌گرداند.
+
+    چرا لازم است: وقتی کد در گیت‌هاب کامیت نمی‌شود (یا ریپوی کدی وجود ندارد)،
+    هر ری‌استارتِ کاملِ اسپیس، کد را از ریپوی قدیمی می‌خواند و نسخه عقب می‌رود.
+    بستهٔ کد در مخزنِ داده است؛ این‌جا در بوت خودش برمی‌گرداند و یک بار ری‌استارت
+    می‌کند تا کدِ تازه بالا بیاید. (سقفِ تلاش دارد تا حلقه نشود.)
+    """
+    if not DEP_AUTO:
+        return "خاموش"
+    p = _dep_pending()
+    if not p:
+        return "چیزی برای بازیابی نبود"
+    d = _dep_load()
+    tries = int(d.get("autorestore") or 0)
+    if tries >= DEP_AUTO_MAX:
+        log.warning("autorestore: سقفِ تلاش (%s) پر شد — دستی حل کن", tries)
+        return "سقفِ تلاش پر است"
+    try:
+        raw = await asyncio.to_thread(_dep_fetch_pkg)
+    except Exception as ex:
+        log.warning("autorestore fetch: %s", str(ex)[:120])
+        return "بسته پیدا نشد"
+    import io as _io3
+    import zipfile as _zf3
+    files = {}
+    try:
+        with _zf3.ZipFile(_io3.BytesIO(raw)) as z3:
+            for n in z3.namelist():
+                if n.endswith("/"):
+                    continue
+                files[n] = z3.read(n)
+    except Exception as ex:
+        log.warning("autorestore zip: %s", str(ex)[:120])
+        return "بستهٔ خراب"
+    bad = [n for n, b in files.items() if not _up_check_py(n, b)[0]]
+    if bad:
+        log.warning("autorestore: کدِ خراب در بسته (%s)", bad[:3])
+        d["autorestore"] = tries + 1
+        _dep_save(d)
+        return "کدِ بسته سالم نیست"
+    applied = await asyncio.to_thread(_up_apply_local, files)
+    d["autorestore"] = tries + 1
+    d["restart"] = {"reason": "update", "frm": BOT_VERSION, "ver": p.get("ver"),
+                    "ts": time.time()}
+    _dep_save(d)
+    msg = ("♻️ **نسخهٔ ازدست‌رفته برگشت.**\n"
+           "کدِ در حالِ اجرا `%s` بود ولی آخرین آپدیت `%s`؛ %s فایل را از مخزنِ داده "
+           "جای‌گزین کردم.\n🔄 یک بار خودم را ری‌استارت می‌کنم تا کدِ تازه بالا بیاید."
+           % (BOT_VERSION, p.get("ver"), _fa_num(len(applied))))
+    for aid in list(ADMIN_IDS)[:3]:
+        try:
+            await client.send_message(int(aid), msg)
+        except Exception:
+            pass
+    try:
+        await asyncio.sleep(max(0.0, float(boot_wait)))
+    except Exception:
+        pass
+    os._exit(1)                      # سوپروایزر با کدِ تازه بالا می‌آورد
+    return "بازیابی شد"
 
 
 async def _up_after_restart():
@@ -35128,6 +35561,12 @@ def main():
         print("[resume] startup:", str(_e)[:100], flush=True)
     try:
         _dep_boot()
+        try:
+            _ar = client.loop.run_until_complete(_dep_autorestore(boot_wait=4))
+            if _ar and _ar not in ("چیزی برای بازیابی نبود", "خاموش"):
+                print("[deploy] autorestore:", _ar, flush=True)
+        except Exception as _e:
+            print("[deploy] autorestore:", str(_e)[:100], flush=True)
         client.loop.run_until_complete(_up_after_restart())
     except Exception as _e:
         print("[selfupdate] notice:", str(_e)[:100], flush=True)
