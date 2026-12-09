@@ -88,7 +88,7 @@ except Exception as _e:
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 os.environ["AI_API_KEY"] = os.environ.get("AI_API_KEY", "").strip().strip('"').strip("'").removeprefix("Bearer ").strip()
-BOT_VERSION = "v25.98.0"
+BOT_VERSION = "v25.100.0"
 
 # ══════════════════════════════════════════════════════════════════
 # 🔑 دو کلید مستقل:
@@ -29762,6 +29762,93 @@ def _dep_pkg_info() -> dict:
     return out
 
 
+def _gh_put_bytes(full: str, path: str, data: bytes, message: str):
+    """یک فایل را در ریپوی داده می‌نویسد — بی‌تضاد.
+
+    ۱) Git Data API (blob → tree → commit → ref): هیچ‌وقت ۴۰۹ (تضادِ sha) نمی‌دهد
+    ۲) contents API با sha
+    ۳) نامِ تازه (اگر آن هم نشد)
+    """
+    import base64 as _b64
+    import time as _t
+    try:
+        import requests
+    except Exception as ex:
+        return (False, f"ماژول requests نیست: {str(ex)[:50]}")
+    hdr = persist._gh_headers()
+    br = persist._gh_branch(full) or "main"
+    base = f"https://api.github.com/repos/{full}"
+    try:
+        head, base_tree = None, None
+        r = requests.get(f"{base}/git/ref/heads/{br}", headers=hdr, timeout=25)
+        if r.status_code == 200:
+            head = ((r.json() or {}).get("object") or {}).get("sha")
+        if head:
+            r2 = requests.get(f"{base}/git/commits/{head}", headers=hdr, timeout=25)
+            if r2.status_code == 200:
+                base_tree = ((r2.json() or {}).get("tree") or {}).get("sha")
+        r3 = requests.post(f"{base}/git/blobs", headers=hdr, timeout=120,
+                           json={"content": _b64.b64encode(data).decode("ascii"),
+                                 "encoding": "base64"})
+        if r3.status_code in (200, 201):
+            blob = (r3.json() or {}).get("sha")
+            tbody = {"tree": [{"path": str(path).lstrip("/"), "mode": "100644",
+                               "type": "blob", "sha": blob}]}
+            if base_tree:
+                tbody["base_tree"] = base_tree
+            r4 = requests.post(f"{base}/git/trees", headers=hdr, json=tbody, timeout=60)
+            if r4.status_code in (200, 201):
+                tsha = (r4.json() or {}).get("sha")
+                cbody = {"message": message, "tree": tsha}
+                if head:
+                    cbody["parents"] = [head]
+                r5 = requests.post(f"{base}/git/commits", headers=hdr, json=cbody,
+                                   timeout=60)
+                if r5.status_code in (200, 201):
+                    csha = (r5.json() or {}).get("sha")
+                    if head:
+                        r6 = requests.patch(f"{base}/git/refs/heads/{br}", headers=hdr,
+                                            json={"sha": csha, "force": True}, timeout=30)
+                    else:
+                        r6 = requests.post(f"{base}/git/refs", headers=hdr, timeout=30,
+                                           json={"ref": f"refs/heads/{br}", "sha": csha})
+                    if r6.status_code in (200, 201):
+                        return (True, f"{fmt_size(len(data))} — یک کامیت")
+    except Exception as ex:
+        log.warning("gh blob path: %s", str(ex)[:100])
+    url = f"{base}/contents/{str(path).lstrip('/')}"
+    last = "?"
+    try:
+        sha = None
+        for q in (f"?ref={br}", ""):
+            r = requests.get(url + q, headers=hdr, timeout=30)
+            if r.status_code == 200:
+                sha = (r.json() or {}).get("sha")
+                if sha:
+                    break
+        payload = {"message": message,
+                   "content": _b64.b64encode(data).decode("ascii"), "branch": br}
+        if sha:
+            payload["sha"] = sha
+        r = requests.put(url, headers=hdr, json=payload, timeout=120)
+        if r.status_code in (200, 201):
+            return (True, f"{fmt_size(len(data))} (contents)")
+        last = r.status_code
+    except Exception as ex:
+        last = str(ex)[:40]
+    try:
+        alt = f"{str(path).rsplit('.', 1)[0]}_{int(_t.time())}.zip"
+        r = requests.put(f"{base}/contents/{alt}", headers=hdr, timeout=120,
+                         json={"message": message,
+                               "content": _b64.b64encode(data).decode("ascii"),
+                               "branch": br})
+        if r.status_code in (200, 201):
+            return (True, f"{fmt_size(len(data))} — فایلِ `{alt}`")
+    except Exception:
+        pass
+    return (False, f"کد {last}")
+
+
 def _dep_push_pkg(files: dict, ver: str) -> str:
     """بستهٔ کد را در مخزنِ داده نگه می‌دارد تا اگر ریپوی کد عقب بود، بازیابی شود."""
     import base64 as _b64
@@ -29782,21 +29869,11 @@ def _dep_push_pkg(files: dict, ver: str) -> str:
             for n, b in files.items():
                 z.writestr(str(n).lstrip("/"), b)
         body = buf.getvalue()
-        url = f"https://api.github.com/repos/{full}/contents/code/last_pkg.zip"
-        hdr = persist._gh_headers()
-        sha = None
-        r = requests.get(url, headers=hdr, timeout=30)
-        if r.status_code == 200:
-            sha = (r.json() or {}).get("sha")
-        payload = {"message": f"🧩 پشتیبانِ کد {ver or ''}".strip(),
-                   "content": _b64.b64encode(body).decode("ascii"),
-                   "branch": persist._gh_branch(full)}
-        if sha:
-            payload["sha"] = sha
-        r = requests.put(url, headers=hdr, json=payload, timeout=120)
-        if r.status_code in (200, 201):
-            return f"✅ بستهٔ کد ({fmt_size(len(body))}) در `{full}` ذخیره شد"
-        return f"⛔️ ذخیرهٔ بسته در مخزنِ داده نشد (کد {r.status_code})"
+        _ok, _msg = _gh_put_bytes(full, "code/last_pkg.zip", body,
+                                  f"🧩 پشتیبانِ کد {ver or ''}".strip())
+        if _ok:
+            return f"بستهٔ کد ✅ {_msg} در `{full}`"
+        return f"⛔️ ذخیرهٔ بسته در مخزنِ داده نشد ({_msg})"
     except Exception as ex:
         return f"⛔️ {type(ex).__name__}: {str(ex)[:70]}"
 
@@ -30266,13 +30343,18 @@ async def _up_commit_and_apply(chat, files, restart: bool, say=None) -> bool:
     if ok:
         txt += f"\n\n☁️ {_fa_num(commit_ok)} از {_fa_num(len(files))} فایل در گیت‌هاب کامیت شد."
     if applied and not remote_ok:
+        _cmd = ("\n\n✍️ **همین حالا این را تایپ کن** (بدونِ هیچ فایلی درست می‌شود):\n"
+                f"`/ghrepo {(UP_SUGGEST[0] if UP_SUGGEST else 'amineshon0/acha')}`\n"
+                "بعد دکمهٔ «🔁 کامیتِ دوباره» را بزن — نسخه می‌نشیند.")
         txt += ("\n\n⚠️ **کد در گیت‌هاب ننشست.** الان روی همین رانر نسخهٔ تازه است، "
                 "ولی با ری‌استارتِ کاملِ اسپیس، فایل‌ها از ریپو بازخوانی می‌شوند و "
                 "به نسخهٔ قبلی برمی‌گردد.\n"
                 "🧩 برای همین بستهٔ کد را در مخزنِ داده نگه داشتم: از «💾 آپدیت» دکمهٔ "
-                "«♻️ بازیابیِ نسخه» را بزن تا از آنجا برگردد.")
+                "«♻️ بازیابیِ نسخه» را بزن تا از آنجا برگردد." + _cmd)
         if restart:
-            txt += "\n⚠️ پس ری‌استارت را عمداً انجام **نمی‌دهم** تا نسخه از دست نرود."
+            txt += ("\n\n🔒 **چرا ری‌استارت نکردم؟** چون با ری‌استارت، اسپیس فایل‌ها را "
+                    "از گیت‌هاب (نسخهٔ قدیمی) می‌خواند و همین نسخهٔ تازه گم می‌شود. "
+                    "اگر خودت می‌خواهی، دکمهٔ «⚠️ می‌دانم، ری‌استارت کن» را بزن.")
             restart = False
             try:
                 globals()["DEP_HOLD_RESTART"] = True      # صداکننده هم ری‌استارت نکند
@@ -30286,6 +30368,8 @@ async def _up_commit_and_apply(chat, files, restart: bool, say=None) -> bool:
                  for _i, _r in enumerate((UP_SUGGEST or [])[:4])]
         _rows.append([Button.inline("📦 ریپوی کد", b"up:repo"),
                       Button.inline("♻️ بازیابیِ نسخه", b"up:rest")])
+        _rows.append([Button.inline("🔁 کامیتِ دوباره", b"up:retry"),
+                      Button.inline("⚠️ می‌دانم، ری‌استارت کن", b"up:restart2")])
         _kb = _rows
     if say:
         await say(txt, _kb)
@@ -36090,6 +36174,159 @@ async def cmd_kb(e):
              "یا «/start» را بزن.")
     await client.send_message(e.chat_id, body[:4000], buttons=kb_for(e.chat_id),
                               link_preview=False)
+
+
+def _pkg_files_from_zip(raw: bytes) -> dict:
+    """بستهٔ zip → دیکشنریِ {نام: بایت} (فقط فایل‌های مجاز)."""
+    import io as _io
+    import zipfile as _zf
+    out = {}
+    try:
+        with _zf.ZipFile(_io.BytesIO(raw)) as z:
+            for n in z.namelist():
+                if n.endswith("/"):
+                    continue
+                nm = n.lstrip("./")
+                low = nm.lower()
+                if any(b in low for b in UP_BLOCK):
+                    continue
+                if not low.endswith(UP_OK_EXT):
+                    continue
+                try:
+                    out[nm] = z.read(n)
+                except Exception:
+                    continue
+    except Exception as ex:
+        log.warning("pkg unzip: %s", str(ex)[:80])
+    return out
+
+
+@client.on(events.NewMessage(pattern=r"^/ghrepo(?:@\w+)?(?:\s+(.+))?$"))
+async def cmd_ghrepo(e):
+    """📦 ثبتِ ریپوی کد با یک دستور: `/ghrepo amineshon0/acha`
+
+    بعد از ثبت، همان بستهٔ آخر (از مخزنِ داده یا حافظهٔ همین اجرا) کامیت می‌شود —
+    بدونِ نیاز به فایل فرستادن یا گشتن در منو.
+    """
+    if int(e.sender_id or 0) not in ADMIN_IDS:
+        await e.reply("⛔ این دستور فقط برای مدیر ربات است.")
+        return
+    try:
+        arg = (e.pattern_match.group(1) or "").strip()
+    except Exception:
+        arg = (e.text or "").split(None, 1)[1].strip() if len(
+            (e.text or "").split()) > 1 else ""
+    _up_sync_env()
+    if not arg:
+        _lst = "\n".join("• `%s`" % x for x in (UP_SUGGEST or [])[:6]) or "—"
+        await e.reply("📦 **ریپوی کد**\n\n"
+                      f"الان: `{UP_REPO or '—'}`\n"
+                      f"شاخه: `{UP_BRANCH}`\n\n"
+                      f"🔎 ریپوهایی که توکن می‌بیند:\n{_lst}\n\n"
+                      "**برای ثبت، همین را بفرست:**\n"
+                      "`/ghrepo owner/repo`\n"
+                      "(اگر شاخهٔ دیگری داری: `/ghrepo owner/repo#master`)\n\n"
+                      "بعد خودم همان بستهٔ آخر را کامیت می‌کنم و ری‌استارت.",
+                      [[Button.inline(f"✅ ثبتِ {x}", f"up:fix:{i}".encode())]
+                       for i, x in enumerate((UP_SUGGEST or [])[:4])]
+                      or [[Button.inline("🔎 تست اتصال", b"up:check")]])
+        return
+    if not re.match(r"^[\w.\-]+/[\w.\-]+(#\S+)?$", arg):
+        await e.reply("⛔ شکلِ درست: `owner/repo` — مثال: `/ghrepo amineshon0/acha`")
+        return
+    try:
+        _set_userkey("ghrepo", arg)
+    except Exception as ex:
+        log.warning("ghrepo-set: %s", str(ex)[:80])
+    os.environ["GH_REPO"] = arg.split("#")[0]
+    os.environ["__UK_ghrepo"] = arg
+    if "#" in arg:
+        try:
+            os.environ["GH_BRANCH"] = arg.split("#", 1)[1].strip()
+        except Exception:
+            pass
+    _up_sync_env()
+    await e.reply(f"📦 ریپو روی `{UP_REPO}` (شاخهٔ `{UP_BRANCH}`) ثبت شد.\n"
+                  "🔎 دارم چک می‌کنم و بستهٔ آخر را کامیت می‌کنم…", None)
+    diag = await asyncio.to_thread(_up_diag)
+    if diag.get("fatal"):
+        await e.reply("⛔️ **این ریپو هم نشد:** " + str(diag["fatal"]) +
+                      "\n\n" + "\n".join("🧭 " + x for x in (diag.get("lines") or [])[:6]),
+                      [[Button.inline("📦 ریپوی کد", b"up:repo")]])
+        return
+    files = {}
+    try:
+        for _st in (UP_ST or {}).values():
+            for k, v in ((_st or {}).get("files") or {}).items():
+                files[k] = v
+    except Exception:
+        files = {}
+    if not files:
+        try:
+            raw = await asyncio.to_thread(_dep_fetch_pkg)
+            if raw:
+                files = _pkg_files_from_zip(raw)
+        except Exception as ex:
+            log.warning("ghrepo pkg: %s", str(ex)[:90])
+    if not files:
+        await e.reply("✅ ریپو درست است، ولی بسته‌ای برای کامیت پیدا نکردم.\n"
+                      "فایلِ zip کد را در «🚀 آپدیت از تلگرام» بفرست تا همین حالا "
+                      "کامیت شود.",
+                      [[Button.inline("🚀 آپدیت", b"up:home")]])
+        return
+    await _up_commit_and_apply(e.chat_id, files, True,
+                               say=lambda t, kb=None: e.reply(t, buttons=kb,
+                                                              link_preview=False))
+
+
+def _cmd_known(txt: str, handlers=None) -> bool:
+    """آیا هندلری برای این متن ثبت شده است؟ (برای «سکوت ممنوع»)"""
+    try:
+        handlers = handlers if handlers is not None else client.list_event_handlers()
+    except Exception:
+        return True                     # مطمئن نیستیم ⇒ سکوت
+    for pair in handlers:
+        try:
+            ev = pair[1] if isinstance(pair, tuple) else getattr(pair, "event", None)
+        except Exception:
+            ev = None
+        pat = getattr(ev, "pattern", None)
+        if pat is None:
+            continue
+        try:
+            # telethon گاهی `re.Pattern` می‌دهد و گاهی متدِ بستهٔ `match`
+            if hasattr(pat, "match"):
+                if pat.match(txt) or pat.search(txt):
+                    return True
+            elif callable(pat):
+                if pat(txt):
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+@client.on(events.NewMessage(func=lambda e: e.is_private
+                             and (e.text or "").strip().startswith("/")))
+async def unknown_cmd(e):
+    """🚫 سکوت ممنوع: دستورِ ناشناس هم جواب می‌گیرد (با راهنمای دستورِ درست)."""
+    txt = (e.text or "").strip()
+    cmd = txt.split()[0] if txt else "/"
+    if _cmd_known(txt) or _cmd_known(cmd):
+        return                                   # هندلرِ خودش دارد
+    body = (f"🤔 دستورِ `{cmd[:32]}` را نمی‌شناسم — در این **نسخه** نیست.\n\n"
+            "**کارهای پرکاربرد:**\n"
+            "• `/start` — منوی اصلی و کیبورد تازه\n"
+            "• `/kb` — تستِ کیبورد (دکمهٔ «📢 مدیریت کانال» هست یا نه)\n"
+            "• `/ghrepo owner/repo` — ثبتِ ریپوی کد و کامیت\n"
+            "• `/help` — راهنما\n"
+            "• `/id` — آیدیِ من\n\n"
+            "📌 اگر تازه آپدیت کرده‌ای و دستور جواب نمی‌دهد، یعنی نسخهٔ در حالِ "
+            "اجرا قدیمی است ⇒ یک‌بار **🔄 ری‌استارت** لازم است.")
+    try:
+        await client.send_message(e.chat_id, body[:4000], link_preview=False)
+    except Exception:
+        pass
 
 
 @client.on(events.NewMessage(pattern=r"^(?:📢 مدیریت کانال|/chan|/channel)$"))
